@@ -22,6 +22,9 @@ class VLMReply:
     latency_s: float
     ok: bool
     error: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_tokens: int = 0
 
 
 class VLMClient(Protocol):
@@ -55,19 +58,42 @@ class OpenAICompatClient:
             "temperature": temperature,
             **self.cfg.extra_body,
         }
+        if tag == "actor":
+            body["stop"] = ["\n\n", "\nNote", "\nExplanation"]
         req = urllib.request.Request(
             self.url,
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.cfg.api_key}"},
         )
+        timeout = self.cfg.coach_timeout_s if tag == "coach" else self.cfg.timeout_s
         t0 = time.monotonic()
         try:
-            with urllib.request.urlopen(req, timeout=self.cfg.timeout_s) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = json.load(r)
-            text = data["choices"][0]["message"].get("content") or ""
-            return VLMReply(text, time.monotonic() - t0, True)
+            msg = data["choices"][0]["message"]
+            text = msg.get("content") or msg.get("reasoning_content") or ""
+            usage = data.get("usage") or {}
+            pt_details = usage.get("prompt_tokens_details") or {}
+            cached = int(pt_details.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0)
+            return VLMReply(
+                text=text,
+                latency_s=time.monotonic() - t0,
+                ok=True,
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+                cached_tokens=cached,
+            )
         except Exception as e:  # noqa: BLE001
             return VLMReply("", time.monotonic() - t0, False, repr(e))
+
+    def warmup(self) -> VLMReply:
+        """Send one tiny multimodal request so CUDA graphs & vision tower warm up."""
+        img = Image.new("RGB", (256, 256), (32, 32, 32))
+        msgs = [
+            {"role": "system", "content": "Reply with {}."},
+            {"role": "user", "content": [image_part(img, 75), text_part("JSON:")]},
+        ]
+        return self.chat(msgs, max_tokens=16, temperature=0.0, tag="warmup")
 
 
 class MockVLM:

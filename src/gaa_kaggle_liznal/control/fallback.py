@@ -52,17 +52,25 @@ class FallbackPolicy:
         text = f"{controls}\n{description}"
         self.keys = extract_keys(text)
         self.mouse = mentions_mouse(text) or not self.keys
+        self._click_start = bool(re.search(r"click\s+(?:the\s+)?(?:play|start|begin|ok|continue)", controls, re.I))
+        self._key_start = bool(re.search(r"press\s+(?:any\s+key|space|enter|return|a\s+key)", controls, re.I))
 
     @staticmethod
     def _vp(x: float, y: float, scale: tuple[float, float]) -> tuple[int, int]:
         return round(x * scale[0]), round(y * scale[1])
 
-    def startup(self, crop: Box, scale: tuple[float, float], episode: int) -> Program:
-        """Dismiss title screens: click centre, then Enter / Space."""
-        cx, cy = self._vp(*crop.center(), scale)
-        steps: list[Step] = [click(cx, cy), wait(250), press("Enter"), wait(250)]
-        if "Space" in self.keys or not self.keys:
-            steps += [press("Space"), wait(250)]
+    def startup(self, crop: Box, scale: tuple[float, float], episode: int) -> Program | None:
+        """Dismiss keyboard title screens immediately; defer click-button menus to the VLM."""
+        if self._click_start and not self._key_start:
+            return None  # Let the VLM locate & click the exact PLAY/START button on turn 1
+        steps: list[Step] = []
+        if "Space" in self.keys or self._key_start:
+            steps += [press("Space"), wait(200)]
+        if "Enter" in self.keys or not steps:
+            steps += [press("Enter"), wait(200)]
+        if not self._key_start and self.mouse:
+            cx, cy = self._vp(*crop.center(), scale)
+            steps = [click(cx, cy), wait(200)] + steps
         return Program(steps, source="fallback", episode=episode, note="startup")
 
     def explore(

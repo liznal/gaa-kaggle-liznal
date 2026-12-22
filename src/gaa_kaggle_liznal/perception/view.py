@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from PIL import Image
 
 from .crop import Box, full_box
-from .grid import Grid, draw_grid
+from .grid import Grid, draw_axis_grid, draw_grid, grid_shape
 from .image import resize_max_side
 
 
@@ -47,11 +47,18 @@ def build_model_view(
     max_side: int,
     grid_cells: int | None,
     viewport_scale: tuple[float, float] = (1.0, 1.0),
+    grid_mode: str = "cells",
 ) -> ModelView:
     crop = crop or full_box(*frame.size)
     img = frame if crop == full_box(*frame.size) else frame.crop(crop.as_tuple())
     img = resize_max_side(img, max_side)
     grid = None
     if grid_cells:
-        img, grid = draw_grid(img, grid_cells)
+        if grid_mode == "axis":
+            w, h = img.size
+            cols, rows = grid_shape(w, h, grid_cells)
+            grid = Grid(cols, rows, w, h)
+            img = draw_axis_grid(img)
+        else:
+            img, grid = draw_grid(img, grid_cells)
     return ModelView(image=img, crop=crop, grid=grid, viewport_scale=viewport_scale)

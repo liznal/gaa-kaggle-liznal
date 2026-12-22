@@ -35,13 +35,19 @@ class MockGame:
         self.target = self._new_target()
         self.score = 0
         self.held: set[str] = set()
-        self._timeline: deque[tuple[float, str, dict]] = deque()
-        self.feedback: str | None = None
+        self._timeline: deque[tuple[float, dict]] = deque()
+        self.feedback: dict[str, Any] = {}
         self.info = {
             "game_id": game_id,
             "description": "Steer the white square onto the green circle. Each hit scores a point.",
             "controls": "Arrow keys move. Click the circle for a bonus.",
-            "viewport": {"width": self.vw, "height": self.vh},
+            "width": self.vw,
+            "height": self.vh,
+            "fps": 20,
+            "grid_frames": 4,
+            "watchdog_frames": 200,
+            "max_keys": 8,
+            "max_steps": 200,
         }
         self.actions: dict[str, int] = {}
 
@@ -54,14 +60,28 @@ class MockGame:
         params = field_of(action, "params", {}) or {}
         self.actions[tool] = self.actions.get(tool, 0) + 1
         if tool == "sequence":
-            self._timeline.clear()  # assumption: a new sequence replaces the running one
+            self._timeline.clear()
             t = now
-            for sub in params.get("steps", []):
-                self._timeline.append((t, sub["tool"], sub.get("params", {})))
-                t += sub["params"].get("ms", 0) / 1000 if sub["tool"] == "wait" else _COST.get(sub["tool"], 0.0)
-            self.feedback = f"sequence accepted ({len(params.get('steps', []))} steps)"
-        elif tool not in ("skip", None):
+            for step in params.get("steps", []):
+                self._timeline.append((t, step))
+                dur_ms = step.get("duration_ms")
+                if dur_ms is None:
+                    dur_ms = step.get("duration_frames", 0) * 50
+                t += max(0, dur_ms) / 1000.0
+            self.feedback = {"tool": "sequence", "ok": True}
+        elif tool == "skip" or tool is None:
+            self.feedback = {"tool": "skip", "ok": True}
+        else:
             self._exec(tool, params)
+            self.feedback = {"tool": tool, "ok": True}
+
+    def _exec_state(self, step: dict) -> None:
+        self.held = set(step.get("keys", []))
+        if "left" in step.get("buttons", []) and "x" in step and "y" in step:
+            cx, cy = step["x"] - self.ox, step["y"] - self.oy
+            if math.dist((cx, cy), self.target) < 30:
+                self.score += 2
+                self.target = self._new_target()
 
     def _exec(self, tool: str, p: dict) -> None:
         if tool == "key_down":
@@ -85,9 +105,8 @@ class MockGame:
 
     def advance(self, dt: float, now: float) -> None:
         while self._timeline and self._timeline[0][0] <= now:
-            _, tool, p = self._timeline.popleft()
-            if tool != "wait":
-                self._exec(tool, p)
+            _, step = self._timeline.popleft()
+            self._exec_state(step)
         dx = sum(_DIRS[k][0] for k in self.held if k in _DIRS)
         dy = sum(_DIRS[k][1] for k in self.held if k in _DIRS)
         self._move(dx * _SPEED * dt, dy * _SPEED * dt)
@@ -112,9 +131,12 @@ class MockGame:
         return SimpleNamespace(
             image=self.render_jpeg(),
             frames=[],
+            history=[],
             info=dict(self.info, remaining_s=remaining),
             elapsed_s=elapsed,
-            last_action=self.feedback,
+            held={"keys": sorted(self.held), "buttons": [], "pointer": None},
+            program_left_s=0.0,
+            last_action=dict(self.feedback),
         )
 
 

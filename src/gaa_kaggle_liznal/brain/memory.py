@@ -63,6 +63,11 @@ class GameMemory:
         with self._lock:
             self._recent.append(summary)
 
+    def annotate_last_program(self, effect: str) -> None:
+        with self._lock:
+            if self._recent and " => " not in self._recent[-1]:
+                self._recent[-1] = f"{self._recent[-1]} => {effect}"
+
     def set_feedback(self, fb: str) -> None:
         with self._lock:
             self._feedback = fb

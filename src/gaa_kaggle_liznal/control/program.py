@@ -6,10 +6,14 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
-PRIMITIVES = {"press_key", "key_down", "key_up", "click", "move", "drag", "scroll", "wait"}
+PRIMITIVES = {
+    "press_key", "key_down", "key_up",
+    "mouse_down", "mouse_up",
+    "click", "move", "drag", "scroll", "wait",
+}
 
-# Rough wall-clock cost of non-wait primitives (used for timeline estimates).
-_COST_S = {"press_key": 0.05, "click": 0.05, "move": 0.02, "drag": 0.3, "scroll": 0.05}
+# Rough wall-clock cost of non-wait primitives (matches GGA API 1.3 100ms hold + 50ms release gap).
+_COST_S = {"press_key": 0.15, "click": 0.15, "move": 0.05, "drag": 0.35, "scroll": 0.05}
 
 
 @dataclass(frozen=True)
@@ -29,6 +33,11 @@ class Step:
             return f"wait {p['ms']}ms"
         if self.tool in ("press_key", "key_down", "key_up"):
             return f"{self.tool.replace('_key', '')} {p['key']}"
+        if self.tool == "mouse_down":
+            xy = f" ({p['x']},{p['y']})" if "x" in p and "y" in p else ""
+            return f"mouse_down {p.get('button', 'left')}{xy}"
+        if self.tool == "mouse_up":
+            return f"mouse_up {p.get('button', 'left')}"
         if self.tool in ("click", "move"):
             return f"{self.tool} ({p['x']},{p['y']})"
         if self.tool == "drag":
@@ -51,6 +60,17 @@ def key_up(key: str) -> Step:
     return Step("key_up", {"key": key})
 
 
+def mouse_down(x: int | None = None, y: int | None = None, button: str = "left") -> Step:
+    params: dict[str, Any] = {"button": button}
+    if x is not None and y is not None:
+        params["x"], params["y"] = int(x), int(y)
+    return Step("mouse_down", params)
+
+
+def mouse_up(button: str = "left") -> Step:
+    return Step("mouse_up", {"button": button})
+
+
 def wait(ms: float) -> Step:
     return Step("wait", {"ms": int(max(0, ms))})
 
@@ -71,11 +91,27 @@ def scroll(x: int, y: int, dy: int) -> Step:
     return Step("scroll", {"x": int(x), "y": int(y), "dy": int(dy)})
 
 
-def hold(keys: Iterable[str], ms: float) -> list[Step]:
-    keys = [k for k in dict.fromkeys(keys) if k]
-    if not keys:
+def hold(
+    keys: Iterable[str],
+    ms: float,
+    *,
+    button: str | None = None,
+    pos: tuple[int, int] | None = None,
+) -> list[Step]:
+    key_list = [k for k in dict.fromkeys(keys) if k]
+    if not key_list and not button:
         return []
-    return [key_down(k) for k in keys] + [wait(ms)] + [key_up(k) for k in reversed(keys)]
+    steps: list[Step] = []
+    if button:
+        steps.append(mouse_down(pos[0], pos[1], button) if pos else mouse_down(button=button))
+    elif pos:
+        steps.append(move(pos[0], pos[1]))
+    steps += [key_down(k) for k in key_list]
+    steps.append(wait(ms))
+    steps += [key_up(k) for k in reversed(key_list)]
+    if button:
+        steps.append(mouse_up(button))
+    return steps
 
 
 # ---- program --------------------------------------------------------------
@@ -96,12 +132,13 @@ class Program:
         return sum(s.duration_s for s in self.steps)
 
     def finalized(self, max_steps: int = 200, max_s: float = 3.0) -> "Program":
-        """Clip to harness limits and release every key that was pressed down."""
+        """Clip to harness limits and release every key/button that was pressed down."""
         out: list[Step] = []
         down: list[str] = []
+        btns: list[str] = []
         t = 0.0
         for st in self.steps:
-            if len(out) + len(down) + 2 > max_steps:
+            if len(out) + len(down) + len(btns) + 2 > max_steps:
                 break
             d = st.duration_s
             if t + d > max_s:
@@ -114,7 +151,12 @@ class Program:
                 down.append(st.params["key"])
             elif st.tool == "key_up" and st.params["key"] in down:
                 down.remove(st.params["key"])
+            elif st.tool == "mouse_down" and st.params.get("button", "left") not in btns:
+                btns.append(st.params.get("button", "left"))
+            elif st.tool == "mouse_up" and st.params.get("button", "left") in btns:
+                btns.remove(st.params.get("button", "left"))
         out += [key_up(k) for k in reversed(down)]
+        out += [mouse_up(b) for b in reversed(btns)]
         return replace(self, steps=out)
 
     def keys_down_at(self, t: float) -> list[str]:

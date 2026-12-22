@@ -105,8 +105,10 @@ def parse_program(obj: dict, mv: ModelView, *, max_hold_ms: float = 1500) -> lis
         name = str(op.get("op") or op.get("type") or op.get("action") or "").lower()
         if name in ("press", "tap", "press_key", "key"):
             steps += [P.press(k) for k in _keys(op)]
-        elif name in ("hold", "hold_keys"):
-            steps += P.hold(_keys(op), _ms(op, 300, 30, max_hold_ms))
+        elif name in ("hold", "hold_keys", "hold_mouse"):
+            btn = str(op["button"]).lower() if op.get("button") else ("left" if name == "hold_mouse" else None)
+            pt = _op_point(op, mv)
+            steps += P.hold(_keys(op), _ms(op, 400, 50, max_hold_ms), button=btn, pos=pt)
         elif name in ("down", "key_down", "keydown"):
             steps += [P.key_down(k) for k in _keys(op)]
         elif name in ("up", "key_up", "keyup", "release"):
@@ -116,7 +118,12 @@ def parse_program(obj: dict, mv: ModelView, *, max_hold_ms: float = 1500) -> lis
             if pt:
                 steps.append(P.click(*pt, button=str(op.get("button", "left"))) if name == "click" else P.move(*pt))
         elif name == "drag":
-            a, b = _point(op.get("from"), mv), _point(op.get("to"), mv)
+            a = _point(op.get("from"), mv) or (
+                _point({"x": op["x"], "y": op["y"]}, mv) if "x" in op and "y" in op else None
+            )
+            b = _point(op.get("to"), mv) or (
+                _point({"x": op["x2"], "y": op["y2"]}, mv) if "x2" in op and "y2" in op else None
+            )
             if a and b:
                 steps.append(P.drag(*a, *b))
         elif name == "scroll":

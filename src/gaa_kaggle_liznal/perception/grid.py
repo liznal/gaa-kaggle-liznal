@@ -100,3 +100,32 @@ def draw_grid(
             d.rectangle(d.textbbox((x, y), label, font=font), fill=(0, 0, 0, 120))
             d.text((x, y), label, fill=color + (230,), font=font)
     return Image.alpha_composite(base, overlay).convert("RGB"), grid
+
+
+def draw_axis_grid(
+    img: Image.Image,
+    step: int = 100,
+    color: tuple[int, int, int] = (255, 235, 80),
+) -> Image.Image:
+    """Subtle 0-1000 coordinate ruler grid with edge-only tick labels (no center occlusion)."""
+    w, h = img.size
+    base = img.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    font = _font(max(9, min(13, int(min(w, h) * 0.022))))
+    for v in range(step, 1000, step):
+        x = round(v * w / 1000.0)
+        y = round(v * h / 1000.0)
+        alpha = 95 if v == 500 else 55
+        d.line([(x, 0), (x, h)], fill=color + (alpha,), width=1)
+        d.line([(0, y), (w, y)], fill=color + (alpha,), width=1)
+        lbl = str(v)
+        # Top edge X label
+        bx = d.textbbox((x + 2, 1), lbl, font=font)
+        d.rectangle(bx, fill=(0, 0, 0, 150))
+        d.text((x + 2, 1), lbl, fill=color + (235,), font=font)
+        # Left edge Y label
+        by = d.textbbox((2, y + 1), lbl, font=font)
+        d.rectangle(by, fill=(0, 0, 0, 150))
+        d.text((2, y + 1), lbl, fill=color + (235,), font=font)
+    return Image.alpha_composite(base, overlay).convert("RGB")

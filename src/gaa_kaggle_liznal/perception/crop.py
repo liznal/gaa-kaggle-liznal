@@ -15,6 +15,7 @@ import threading
 from dataclasses import dataclass
 
 import numpy as np
+from PIL import Image
 
 from ..config import PerceptionConfig
 
@@ -117,6 +118,50 @@ class CropTracker:
                 )
                 if det is not None:
                     self._box = det if self._box is None else self._box.union(det)
+            return self._box or full_box(w, h)
+
+    def update_pil(self, frame: "Image.Image", now: float) -> Box:
+        """Fast path from PIL.Image: skips numpy copy when detection is not due."""
+        w, h = frame.size
+        with self._lock:
+            if self._frame_size != (w, h):
+                self._box, self._frame_size, self._last_detect = None, (w, h), -1e9
+            if not self.cfg.crop_enabled:
+                return full_box(w, h)
+            if now - self._last_detect >= self.cfg.crop_detect_every_s:
+                self._last_detect = now
+                step = max(1, max(h, w) // 320)
+                if step > 1:
+                    sw, sh = max(1, w // step), max(1, h // step)
+                    small_arr = np.asarray(frame.resize((sw, sh), Image.NEAREST))
+                    det_s = detect_game_box(
+                        small_arr,
+                        bg_tol=self.cfg.crop_bg_tol,
+                        border_uniform_frac=self.cfg.crop_border_uniform_frac,
+                        min_area_frac=self.cfg.crop_min_area_frac,
+                        pad=max(1, self.cfg.crop_pad_px // step),
+                    )
+                    if det_s is not None:
+                        if det_s == full_box(sw, sh):
+                            det = full_box(w, h)
+                        else:
+                            det = Box(
+                                max(0, int(round(det_s.x0 * w / sw))),
+                                max(0, int(round(det_s.y0 * h / sh))),
+                                min(w, int(round(det_s.x1 * w / sw))),
+                                min(h, int(round(det_s.y1 * h / sh))),
+                            )
+                        self._box = det if self._box is None else self._box.union(det)
+                else:
+                    det = detect_game_box(
+                        np.asarray(frame),
+                        bg_tol=self.cfg.crop_bg_tol,
+                        border_uniform_frac=self.cfg.crop_border_uniform_frac,
+                        min_area_frac=self.cfg.crop_min_area_frac,
+                        pad=self.cfg.crop_pad_px,
+                    )
+                    if det is not None:
+                        self._box = det if self._box is None else self._box.union(det)
             return self._box or full_box(w, h)
 
     @property

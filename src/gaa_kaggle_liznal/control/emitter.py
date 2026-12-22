@@ -23,12 +23,18 @@ class ActionEmitter:
     def reset(self) -> None:
         self._queue: deque[tuple[float, Step]] = deque()
 
-    def emit(self, started: Program | None, now: float, available: set[str]) -> Any:
+    def emit(
+        self,
+        started: Program | None,
+        now: float,
+        available: set[str],
+        viewport: tuple[int, int] | None = None,
+    ) -> Any:
         seq_ok = self.use_sequence and (not available or "sequence" in available)
         if started is not None:
             if seq_ok:
                 self._queue.clear()
-                return protocol.sequence_action(started.steps)
+                return protocol.sequence_action(started.steps, viewport=viewport, available=available)
             self._queue.clear()
             t = now
             for st in started.steps:
@@ -37,6 +43,6 @@ class ActionEmitter:
                 t += st.duration_s
         if self._queue and self._queue[0][0] <= now:
             _, st = self._queue.popleft()
-            tool, params = protocol.primitive_to_tool(st.tool, st.params)
+            tool, params = protocol.primitive_to_tool(st.tool, st.params, viewport=viewport)
             return protocol.make_action(tool, **params)
         return protocol.noop_action(available)

@@ -18,7 +18,8 @@ class VLMConfig:
     base_url: str = "http://127.0.0.1:8000/v1"
     model: str = "policy"  # --served-model-name of the local vLLM/SGLang server
     api_key: str = "EMPTY"
-    timeout_s: float = 8.0
+    timeout_s: float = 10.0
+    coach_timeout_s: float = 25.0
     # Merged into every request body (e.g. disable Qwen3 "thinking" for latency).
     extra_body: dict = field(
         default_factory=lambda: {"chat_template_kwargs": {"enable_thinking": False}}
@@ -32,21 +33,21 @@ class ActorConfig:
     image_max_side: int = 640
     jpeg_quality: int = 75
     min_interval_s: float = 0.0  # throttle between actor calls (0 = back-to-back)
-    max_staleness_s: float = 1.2  # drop programs planned on frames older than this
+    max_staleness_s: float = 1.5  # drop programs planned on frames older than this
 
 
 @dataclass
 class CoachConfig:
     enabled: bool = True
-    first_delay_s: float = 0.8
-    period_s: float = 4.0
-    max_tokens: int = 384
-    temperature: float = 0.3
+    first_delay_s: float = 1.0
+    period_s: float = 6.0
+    max_tokens: int = 320
+    temperature: float = 0.2
     image_max_side: int = 768
     jpeg_quality: int = 80
     n_keyframes: int = 3
-    keyframe_every_s: float = 1.0
-    max_history_turns: int = 6
+    keyframe_every_s: float = 1.5
+    max_history_turns: int = 2
 
 
 @dataclass
@@ -59,6 +60,7 @@ class PerceptionConfig:
     crop_detect_every_s: float = 0.5
     grid_enabled: bool = True
     grid_long_side_cells: int = 12
+    grid_mode: str = "axis"  # "axis" (0-1000 edge ruler) | "cells" (A1..L9)
 
 
 @dataclass
@@ -90,7 +92,17 @@ class AgentConfig:
         cfg.mock_vlm = _env_bool("GAA_MOCK_VLM", cfg.mock_vlm)
         cfg.vlm.base_url = os.environ.get("GAA_VLM_URL", cfg.vlm.base_url)
         cfg.vlm.model = os.environ.get("GAA_VLM_MODEL", cfg.vlm.model)
+        if "GAA_VLM_TIMEOUT_S" in os.environ:
+            cfg.vlm.timeout_s = float(os.environ["GAA_VLM_TIMEOUT_S"])
+        if "GAA_ACTOR_MAX_TOKENS" in os.environ:
+            cfg.actor.max_tokens = int(os.environ["GAA_ACTOR_MAX_TOKENS"])
+        if "GAA_IMAGE_MAX_SIDE" in os.environ:
+            cfg.actor.image_max_side = int(os.environ["GAA_IMAGE_MAX_SIDE"])
+        if "GAA_STALENESS_S" in os.environ:
+            cfg.actor.max_staleness_s = float(os.environ["GAA_STALENESS_S"])
         cfg.coach.enabled = _env_bool("GAA_COACH", cfg.coach.enabled)
+        if "GAA_COACH_PERIOD_S" in os.environ:
+            cfg.coach.period_s = float(os.environ["GAA_COACH_PERIOD_S"])
         cfg.perception.crop_enabled = _env_bool("GAA_CROP", cfg.perception.crop_enabled)
         cfg.perception.grid_enabled = _env_bool("GAA_GRID", cfg.perception.grid_enabled)
         if "GAA_COMMIT_S" in os.environ:

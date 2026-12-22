@@ -11,34 +11,37 @@ from PIL import Image
 from .memory import GameSnapshot
 from .vlm import image_part, text_part
 
-ACTOR_SYSTEM = """You are the fast hands of a game-playing agent. The browser game keeps running while you think, so answer FAST with a short action program.
+ACTOR_SYSTEM = """You are the fast hands of a real-time browser game agent. The game keeps running while you think, so reply FAST with a sustained action program.
 
-You see the current game screen (cropped to the play area) with a yellow grid: columns A,B,C... left->right, rows 1,2,3... top->bottom; each cell shows its label.
+The image shows the cropped play area with subtle 0-1000 coordinate rulers along the top (x: 0 left -> 1000 right) and left (y: 0 top -> 1000 bottom) edges.
 
-Reply with ONLY one JSON object, no prose:
+Reply with ONLY one compact JSON object, no prose:
 {"why": "<= 12 words", "urgent": false, "program": [ops...]}
 
-Ops (run in order, in real time):
-  {"op":"press","key":K}                tap a key
-  {"op":"hold","keys":[K,...],"ms":N}   hold keys together for N ms (50-1500)
-  {"op":"click","cell":"C4"}            click a grid cell
-  {"op":"move","cell":"C4"}             move the mouse
-  {"op":"drag","from":"B2","to":"E5"}   drag
+Ops (executed in order, in real time):
+  {"op":"hold","keys":[K,...],"ms":N}                         hold keys for N ms (250-1200)
+  {"op":"hold","keys":[K,...],"button":"left","x":500,"y":400,"ms":N}  hold keys AND mouse button aimed at x,y (keys may be [])
+  {"op":"press","key":K}                                      tap a key once (for turn-based steps or start keys)
+  {"op":"click","x":500,"y":500}                              click exact 0-1000 coords (optional "button":"right")
+  {"op":"move","x":500,"y":500}                               move/hover pointer without clicking
+  {"op":"drag","x":200,"y":300,"x2":600,"y2":300}             drag from (x,y) to (x2,y2)
   {"op":"wait","ms":N}
 Keys: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Escape Shift, or a single letter/digit.
 
 Rules:
-- Total program 0.3-1.5 s. The next program follows right after.
-- Use only the controls this game uses. Never press keys that pause or quit.
-- Set "urgent": true only for immediate danger that needs the current program interrupted.
-- If a title/game-over screen is shown, start/restart the game."""
+- Aim for 0.4-1.2 s total program duration so the game never idles between replies. Use "hold" for continuous movement/steering/firing; use "press" only for discrete grid steps or menu keys.
+- Use ONLY inputs mentioned in CONTROLS (never send mouse click/move in keyboard-only games!).
+- On title/menu/game-over screens, click the EXACT center of the Play/Start/OK button (read x,y carefully from the 0-1000 edge rulers) or press the start key stated in CONTROLS.
+- Check YOUR LAST PROGRAMS: if an action shows "NO CHANGE", do NOT repeat it—try a different coordinate or input!
+- Always trust the CURRENT screenshot over COACH if COACH looks outdated (e.g. if gameplay is already active, do NOT click Play/Start again).
+- Set "urgent": true only for immediate danger that must interrupt the running program."""
 
-COACH_SYSTEM = """You are the strategy coach of a real-time game-playing agent. A fast "hands" model plays from your guidance; you see a few frames from the last seconds (oldest first) and the actions it recently took.
+COACH_SYSTEM = """You are the strategy coach of a real-time game-playing agent. A fast "hands" model executes your guidance; you see recent frames (oldest first; the latest has subtle 0-1000 x/y edge rulers) and the recent actions with their visual effect (Δ).
 
-Work out the rules and the scoring, judge whether the play is working, and give concrete guidance.
+Judge ONLY from the LATEST frame: identify whether the screen is a title/menu, active gameplay, or game-over. If gameplay is already active, NEVER tell the hands to click Play/Start! Give concrete, immediately actionable guidance—including exact 0-1000 (x, y) coordinates when clicking/aiming is needed.
 
 Reply with ONLY one JSON object:
-{"genre": "...", "goal": "how points/progress are earned", "controls": "key/mouse -> effect you are confident about", "progress": "improving|stuck|dying|unknown", "strategy": "1-3 short imperative sentences for the hands", "avoid": "what keeps failing", "lesson": "one reusable lesson for similar games, or empty"}"""
+{"genre": "...", "goal": "how points/progress are earned", "controls": "key/mouse -> verified effect", "progress": "improving|stuck|dying|unknown", "strategy": "1-3 concrete imperative sentences for the hands (include exact 0-1000 x,y for buttons/targets)", "avoid": "specific failed actions/coords to stop repeating", "lesson": ""}"""
 
 
 def game_header(s: GameSnapshot) -> str:

@@ -21,7 +21,7 @@ from .control.fallback import FallbackPolicy
 from .control.program import Program
 from .control.supervisor import Supervisor
 from .perception.crop import CropTracker, full_box
-from .perception.image import small_gray, to_pil
+from .perception.image import motion, small_gray, to_pil
 from .runtime import FrameSnapshot, Tracer
 
 log = logging.getLogger("gaa.agent")
@@ -42,9 +42,14 @@ class Agent:
         self.cross = CrossGameMemory()
         self.memory: GameMemory | None = None
         self.episode = 0
+        self._restarts = 0
         self._prev_view: protocol.ObsView | None = None
         self._need_startup = False
         self._scale = (1.0, 1.0)
+        self._cur_gray: np.ndarray | None = None
+        self._prog_start_gray: np.ndarray | None = None
+        self._last_prog_sig: str = ""
+        self._noop_repeat_count: int = 0
         self.step_latency_ms: deque[float] = deque(maxlen=2000)
 
         get_mem = lambda: self.memory  # noqa: E731
@@ -74,46 +79,92 @@ class Agent:
     # ------------------------------------------------------------- internals
     def _start_game(self, v: protocol.ObsView, now: float) -> None:
         self.episode += 1
+        self._restarts = 0
+        self._cur_gray = None
+        self._prog_start_gray = None
+        self._last_prog_sig = ""
+        self._noop_repeat_count = 0
         self.crop.reset()
         self.commit.reset()
         self.emitter.reset()
         self.supervisor.reset(now)
         self.fallback.reset(v.controls, v.description)
-        self.memory = GameMemory(self.episode, v.game_key, v.description, v.controls, self.cross.render())
+        # Keep each game's prompt clean (do not leak game-specific lessons from unrelated earlier games).
+        self.memory = GameMemory(self.episode, v.game_key, v.description, v.controls, "")
         self._need_startup = True
         self.tracer.log("game_start", ep=self.episode, key=v.game_key, desc=v.description[:200],
                         controls=v.controls[:200], keys=self.fallback.keys)
         log.info("game %d started (%s)", self.episode, v.game_key)
 
+    def _annotate_prev_effect(self) -> None:
+        if self.memory is None or self._prog_start_gray is None or self._cur_gray is None:
+            return
+        d = motion(self._prog_start_gray, self._cur_gray)
+        moved = d >= self.cfg.control.stall_motion_eps
+        label = f"moved (Δ={d:.1f})" if moved else f"NO CHANGE (Δ={d:.1f})"
+        self.memory.annotate_last_program(label)
+        if moved:
+            self._noop_repeat_count = 0
+        elif self._last_prog_sig:
+            self._noop_repeat_count += 1
+        self._prog_start_gray = None
+
     def _step(self, obs: Any, now: float, available: set[str]) -> Any:
         v = protocol.view(obs)
         if protocol.is_new_game(self._prev_view, v):
             self._start_game(v, now)
+        elif v.restarted and self._restarts < 2:
+            # Harness reloaded/relaunched the page from its start; re-run startup opener.
+            self._restarts += 1
+            self.commit.reset()
+            self.emitter.reset()
+            self._need_startup = True
+            self.tracer.log("game_restart", ep=self.episode, count=self._restarts)
         self._prev_view = v
         mem = self.memory
         assert mem is not None
         mem.set_clock(v.elapsed_s, v.remaining_s)
-        mem.set_feedback(protocol.describe_feedback(v.last_action))
+        fb = protocol.describe_feedback(v.last_action)
+        if self._noop_repeat_count >= 3 and self._last_prog_sig:
+            warn = f"STUCK: '{self._last_prog_sig}' had NO CHANGE {self._noop_repeat_count}x—try a DIFFERENT action/coord!"
+            fb = f"{fb}; {warn}" if fb else warn
+        mem.set_feedback(fb)
 
         crop = None
+        vp = v.viewport
         if v.image is not None:
             frame = to_pil(v.image)
-            crop = self.crop.update(np.asarray(frame), now)
-            vp = v.viewport
-            self._scale = (vp[0] / frame.width, vp[1] / frame.height) if vp else (1.0, 1.0)
-            self.supervisor.on_frame(small_gray(frame), now)
+            crop = self.crop.update_pil(frame, now)
+            if vp is None:
+                vp = (frame.width, frame.height)
+            self._scale = (vp[0] / frame.width, vp[1] / frame.height)
+            g = small_gray(frame)
+            self._cur_gray = g
+            self.supervisor.on_frame(g, now)
+            if not self.commit.running(now):
+                self._annotate_prev_effect()
             snap = FrameSnapshot(self.episode, now, frame, crop, self._scale)
             self.actor.submit(snap)
             self.coach.submit(snap)
         if crop is None:
-            vp = v.viewport or (1280, 720)
+            vp = vp or (1280, 720)
             crop = full_box(int(vp[0] / self._scale[0]), int(vp[1] / self._scale[1]))
 
         if self._need_startup:
             self._need_startup = False
-            self.commit.offer(self.fallback.startup(crop, self._scale, self.episode))
+            sp = self.fallback.startup(crop, self._scale, self.episode)
+            if sp is not None:
+                self.commit.offer(sp)
 
         for prog in self.actor.drain(self.episode):
+            sig = prog.summary(120)
+            if self._noop_repeat_count >= 3 and sig == self._last_prog_sig:
+                # Break identical no-op loops instead of repeating the same dead click/key endlessly
+                self.tracer.log("noop_repeat_blocked", ep=self.episode, sig=sig, count=self._noop_repeat_count)
+                self.commit.offer(self.fallback.explore(crop, self._scale, self.episode, urgent=True))
+                self.coach.poke()
+                self._noop_repeat_count = 0
+                continue
             self.commit.offer(prog)
 
         if self.supervisor.stalled(now) and not self.commit.has_pending:
@@ -130,9 +181,15 @@ class Agent:
         started = self.commit.tick(now)
         if started is not None:
             self._on_started(started, now)
-        return self.emitter.emit(started, now, available)
+        return self.emitter.emit(started, now, available, viewport=vp)
 
     def _on_started(self, prog: Program, now: float) -> None:
+        self._annotate_prev_effect()
+        sig = prog.summary(120)
+        if sig != self._last_prog_sig:
+            self._last_prog_sig = sig
+            self._noop_repeat_count = 0
+        self._prog_start_gray = self._cur_gray
         self.supervisor.on_program_started(prog, now)
         if self.memory is not None:
             self.memory.add_program(prog.summary())
@@ -149,4 +206,6 @@ class Agent:
             "step_ms_max": float(lat.max()),
             "commit": dict(self.commit.stats),
             "supervisor": self.supervisor.telemetry(),
+            "actor": self.actor.telemetry(),
+            "coach": self.coach.telemetry(),
         }

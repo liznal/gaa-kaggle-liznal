@@ -42,7 +42,7 @@ def to_data_url(img: Image.Image, quality: int = 80) -> str:
 
 
 def small_gray(img: Image.Image, size: tuple[int, int] = (64, 40)) -> np.ndarray:
-    return np.asarray(img.convert("L").resize(size, Image.BILINEAR), dtype=np.float32)
+    return np.asarray(img.resize(size, Image.NEAREST).convert("L"), dtype=np.float32)
 
 
 def motion(a: np.ndarray | None, b: np.ndarray | None) -> float:

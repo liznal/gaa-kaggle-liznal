@@ -61,17 +61,21 @@ def test_emitter_sequence_and_degraded_replay():
     em = ActionEmitter(use_sequence=True)
     prog = P.Program([P.press("Space"), P.wait(200), P.click(10, 20)])
 
-    act = em.emit(prog, now=1.0, available={"sequence", "skip", "press_key", "click"})
+    act = em.emit(prog, now=1.0, available={"sequence", "skip", "press_key", "click"}, viewport=(640, 480))
     assert act.tool == "sequence"
-    assert len(act.params["steps"]) == 3
+    steps = act.params["steps"]
+    assert steps[0]["keys"] == ["Space"] and steps[0]["duration_ms"] == 100
+    assert any(st.get("buttons") == ["left"] and st.get("x") == 10 and st.get("y") == 20 for st in steps)
+    assert steps[-1] == {"keys": [], "buttons": [], "duration_ms": 0}
     assert em.emit(None, now=1.1, available={"sequence", "skip"}).tool == "skip"
 
     # Without `sequence`, replays primitives step by step
     em.reset()
-    a1 = em.emit(prog, now=1.0, available={"press_key", "click", "wait"})
+    a1 = em.emit(prog, now=1.0, available={"press_key", "click", "wait"}, viewport=(640, 480))
     assert a1.tool == "press_key" and a1.params["key"] == "Space"
-    assert em.emit(None, now=1.1, available={"press_key", "click", "wait"}).tool == "wait"
-    a2 = em.emit(None, now=1.3, available={"press_key", "click", "wait"})
+    w = em.emit(None, now=1.1, available={"press_key", "click", "wait"}, viewport=(640, 480))
+    assert w.tool == "wait" and w.params["duration_ms"] >= 1
+    a2 = em.emit(None, now=1.4, available={"press_key", "click", "wait"}, viewport=(640, 480))
     assert a2.tool == "click" and a2.params == {"x": 10, "y": 20}
 
 
