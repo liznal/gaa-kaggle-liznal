@@ -1,0 +1,99 @@
+"""Central configuration. Every tunable knob lives here so experiments are diffable."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    v = os.environ.get(name)
+    if v is None:
+        return default
+    return v.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass
+class VLMConfig:
+    base_url: str = "http://127.0.0.1:8000/v1"
+    model: str = "policy"  # --served-model-name of the local vLLM/SGLang server
+    api_key: str = "EMPTY"
+    timeout_s: float = 8.0
+    # Merged into every request body (e.g. disable Qwen3 "thinking" for latency).
+    extra_body: dict = field(
+        default_factory=lambda: {"chat_template_kwargs": {"enable_thinking": False}}
+    )
+
+
+@dataclass
+class ActorConfig:
+    max_tokens: int = 160
+    temperature: float = 0.2
+    image_max_side: int = 640
+    jpeg_quality: int = 75
+    min_interval_s: float = 0.0  # throttle between actor calls (0 = back-to-back)
+    max_staleness_s: float = 1.2  # drop programs planned on frames older than this
+
+
+@dataclass
+class CoachConfig:
+    enabled: bool = True
+    first_delay_s: float = 0.8
+    period_s: float = 4.0
+    max_tokens: int = 384
+    temperature: float = 0.3
+    image_max_side: int = 768
+    jpeg_quality: int = 80
+    n_keyframes: int = 3
+    keyframe_every_s: float = 1.0
+    max_history_turns: int = 6
+
+
+@dataclass
+class PerceptionConfig:
+    crop_enabled: bool = True
+    crop_bg_tol: int = 18
+    crop_border_uniform_frac: float = 0.85
+    crop_min_area_frac: float = 0.12
+    crop_pad_px: int = 4
+    crop_detect_every_s: float = 0.5
+    grid_enabled: bool = True
+    grid_long_side_cells: int = 12
+
+
+@dataclass
+class ControlConfig:
+    commit_window_s: float = 1.5  # a running program is protected for up to this long
+    min_commit_s: float = 0.3  # urgent programs may preempt after this
+    max_program_steps: int = 200  # harness limit for `sequence`
+    max_program_s: float = 3.0
+    fallback_after_s: float = 2.0  # no actor program for this long -> fallback explore
+    stall_motion_eps: float = 0.6  # mean abs grey diff (0-255) counted as "motion"
+    stall_s: float = 8.0  # static screen for this long -> urgent nudge
+    use_sequence: bool = True
+
+
+@dataclass
+class AgentConfig:
+    vlm: VLMConfig = field(default_factory=VLMConfig)
+    actor: ActorConfig = field(default_factory=ActorConfig)
+    coach: CoachConfig = field(default_factory=CoachConfig)
+    perception: PerceptionConfig = field(default_factory=PerceptionConfig)
+    control: ControlConfig = field(default_factory=ControlConfig)
+    mock_vlm: bool = False
+    trace_path: str | None = None
+    seed: int = 0
+
+    @classmethod
+    def from_env(cls) -> "AgentConfig":
+        cfg = cls()
+        cfg.mock_vlm = _env_bool("GAA_MOCK_VLM", cfg.mock_vlm)
+        cfg.vlm.base_url = os.environ.get("GAA_VLM_URL", cfg.vlm.base_url)
+        cfg.vlm.model = os.environ.get("GAA_VLM_MODEL", cfg.vlm.model)
+        cfg.coach.enabled = _env_bool("GAA_COACH", cfg.coach.enabled)
+        cfg.perception.crop_enabled = _env_bool("GAA_CROP", cfg.perception.crop_enabled)
+        cfg.perception.grid_enabled = _env_bool("GAA_GRID", cfg.perception.grid_enabled)
+        if "GAA_COMMIT_S" in os.environ:
+            cfg.control.commit_window_s = float(os.environ["GAA_COMMIT_S"])
+        cfg.trace_path = os.environ.get("GAA_TRACE") or cfg.trace_path
+        return cfg

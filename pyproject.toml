@@ -1,10 +1,20 @@
 [project]
 name = "gaa-kaggle-liznal"
 version = "0.1.0"
-description = "Add your description here"
+description = "Dual-brain generalist gaming agent for the Kaggle Generalist Gaming Agent competition"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "numpy>=1.26",
+    "pillow>=10.1",
+]
+
+[project.optional-dependencies]
+# Only needed on the Linux GPU box / Kaggle notebook.
+serve = ["vllm; sys_platform == 'linux'"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
 
 [project.scripts]
 gaa-kaggle-liznal = "gaa_kaggle_liznal:main"
@@ -12,3 +22,6 @@ gaa-kaggle-liznal = "gaa_kaggle_liznal:main"
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
