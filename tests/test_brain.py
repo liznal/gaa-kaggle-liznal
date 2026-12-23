@@ -71,3 +71,39 @@ def test_memory_and_prompts_prefix_structure():
     assert "GAME BRIEF:" in cmsgs[1]["content"]
     assert "Recent actions:" in turn_text
     assert sum(1 for p in cmsgs[-1]["content"] if p["type"] == "image_url") == 2
+
+
+def test_v6_bare_array_right_click_repeat_and_turn_advice():
+    from gaa_kaggle_liznal.brain.parsing import has_mouse_step
+
+    arr_obj = extract_json('[{"op": "right_click", "x": 500, "y": 500}, {"op": "press", "key": "ArrowDown", "n": 3, "gap_ms": 200}]')
+    assert arr_obj is not None and "program" in arr_obj
+    frame = Image.new("RGB", (1000, 1000))
+    mv = build_model_view(frame, Box(0, 0, 1000, 1000), max_side=500, grid_cells=None)
+    steps = parse_program(arr_obj, mv)
+    assert has_mouse_step(steps)
+    assert steps[0].tool == "click" and steps[0].params["button"] == "right"
+    press_steps = [s for s in steps if s.tool == "press_key"]
+    assert len(press_steps) == 3 and all(s.params["key"] == "ArrowDown" for s in press_steps)
+
+    dbl = parse_program({"act": [{"op": "double_click", "x": 250, "y": 250}]}, mv)
+    assert sum(1 for s in dbl if s.tool == "click") == 2
+
+    adv = parse_advice({"genre": "puzzle", "score": "$340", "mode": "turns", "strategy": "Click card at (250,250)."})
+    assert adv.score == "$340" and adv.mode == "turns"
+    assert "Score: $340" in adv.as_prompt()
+
+    mem = GameMemory(1, "p1", "Match cards", "Click cards", "")
+    mem.set_clock(15.0, 165.0)
+    mem.set_advice(adv)
+    img = Image.new("RGB", (200, 200))
+    cmsgs, _ = build_coach_messages(
+        mem.snapshot(), [img, img], quality=80,
+        before_frame=(10.0, img), diff_image=img, turn_note="MODE turns: settled.",
+    )
+    assert sum(1 for p in cmsgs[-1]["content"] if p["type"] == "image_url") == 4
+    txt = cmsgs[-1]["content"][0]["text"]
+    assert "Score history: 15s:$340" in txt
+    assert "BEFORE a big screen transition" in txt
+    assert "CHANGES" in txt
+    assert "MODE turns: settled." in txt

@@ -15,39 +15,57 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 _TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
 
 
+def _balanced_slice(text: str, start: int, open_ch: str, close_ch: str) -> str | None:
+    depth, in_str, esc = 0, False, False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return None
+
+
 def extract_json(text: str) -> dict | None:
-    """First balanced {...} object in the text (handles fences, think tags, trailing commas)."""
+    """First balanced {...} object (or bare [...] op array wrapped as {'program': ...})."""
     if not text:
         return None
     text = _THINK_RE.sub("", text)
-    start = text.find("{")
+    # Check bare JSON list of ops before falling back to inner object slices (e.g. '[{"op":"click",...}]')
+    first_brace = text.find("{")
+    first_brack = text.find("[")
+    if first_brack != -1 and (first_brace == -1 or first_brack < first_brace):
+        chunk = _balanced_slice(text, first_brack, "[", "]")
+        if chunk:
+            for cand in (chunk, _TRAILING_COMMA_RE.sub(r"\1", chunk)):
+                try:
+                    arr = json.loads(cand)
+                    if isinstance(arr, list) and arr and all(isinstance(x, dict) for x in arr):
+                        return {"program": arr}
+                except json.JSONDecodeError:
+                    pass
+    start = first_brace
     while start != -1:
-        depth, in_str, esc = 0, False, False
-        for i in range(start, len(text)):
-            ch = text[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-            elif ch == '"':
-                in_str = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    chunk = text[start : i + 1]
-                    for cand in (chunk, _TRAILING_COMMA_RE.sub(r"\1", chunk)):
-                        try:
-                            obj = json.loads(cand)
-                            if isinstance(obj, dict):
-                                return obj
-                        except json.JSONDecodeError:
-                            pass
-                    break
+        chunk = _balanced_slice(text, start, "{", "}")
+        if chunk:
+            for cand in (chunk, _TRAILING_COMMA_RE.sub(r"\1", chunk)):
+                try:
+                    obj = json.loads(cand)
+                    if isinstance(obj, dict):
+                        return obj
+                except json.JSONDecodeError:
+                    pass
         start = text.find("{", start + 1)
     return None
 
@@ -85,6 +103,14 @@ def _ms(op: dict, default: float, lo: float, hi: float) -> float:
     return min(max(v, lo), hi)
 
 
+def _repeat_count(op: dict, default: int = 1, hi: int = 12) -> int:
+    try:
+        v = int(op.get("n", op.get("count", op.get("times", default))))
+    except (TypeError, ValueError):
+        v = default
+    return min(max(v, 1), hi)
+
+
 def _keys(op: dict) -> list[str]:
     raw = op.get("keys", op.get("key"))
     if raw is None:
@@ -94,17 +120,39 @@ def _keys(op: dict) -> list[str]:
     return [k for k in (normalize_key(x) for x in raw) if k]
 
 
+_CLICK_BUTTON_BY_OP = {
+    "click": None,
+    "left_click": "left",
+    "click_left": "left",
+    "lmb": "left",
+    "right_click": "right",
+    "click_right": "right",
+    "rmb": "right",
+    "middle_click": "middle",
+    "double_click": "left",
+    "dblclick": "left",
+}
+
+
 def parse_program(obj: dict, mv: ModelView, *, max_hold_ms: float = 1500) -> list[P.Step]:
-    ops = obj.get("program") or obj.get("actions") or []
+    ops = obj.get("program") or obj.get("actions") or obj.get("act") or []
     if isinstance(ops, dict):
         ops = [ops]
     steps: list[P.Step] = []
     for op in ops[:64]:
         if not isinstance(op, dict):
             continue
-        name = str(op.get("op") or op.get("type") or op.get("action") or "").lower()
+        name = str(op.get("op") or op.get("type") or op.get("action") or "").lower().strip()
         if name in ("press", "tap", "press_key", "key"):
-            steps += [P.press(k) for k in _keys(op)]
+            ks = _keys(op)
+            if not ks:
+                continue
+            n = _repeat_count(op, 1)
+            gap = min(max(float(op.get("gap_ms", 180)), 40.0), 1000.0) if n > 1 else 0.0
+            for i in range(n):
+                steps += [P.press(k) for k in ks]
+                if i + 1 < n and gap > 0:
+                    steps.append(P.wait(gap))
         elif name in ("hold", "hold_keys", "hold_mouse"):
             btn = str(op["button"]).lower() if op.get("button") else ("left" if name == "hold_mouse" else None)
             pt = _op_point(op, mv)
@@ -113,10 +161,21 @@ def parse_program(obj: dict, mv: ModelView, *, max_hold_ms: float = 1500) -> lis
             steps += [P.key_down(k) for k in _keys(op)]
         elif name in ("up", "key_up", "keyup", "release"):
             steps += [P.key_up(k) for k in _keys(op)]
-        elif name in ("click", "move", "mouse_move"):
+        elif name in _CLICK_BUTTON_BY_OP:
             pt = _op_point(op, mv)
             if pt:
-                steps.append(P.click(*pt, button=str(op.get("button", "left"))) if name == "click" else P.move(*pt))
+                btn = _CLICK_BUTTON_BY_OP[name] or str(op.get("button", "left")).lower()
+                default_n = 2 if name in ("double_click", "dblclick") else 1
+                n = _repeat_count(op, default_n)
+                gap = min(max(float(op.get("gap_ms", 80)), 30.0), 1000.0) if n > 1 else 0.0
+                for i in range(n):
+                    steps.append(P.click(*pt, button=btn))
+                    if i + 1 < n and gap > 0:
+                        steps.append(P.wait(gap))
+        elif name in ("move", "mouse_move", "hover"):
+            pt = _op_point(op, mv)
+            if pt:
+                steps.append(P.move(*pt))
         elif name == "drag":
             a = _point(op.get("from"), mv) or (
                 _point({"x": op["x"], "y": op["y"]}, mv) if "x" in op and "y" in op else None
@@ -138,6 +197,10 @@ def parse_program(obj: dict, mv: ModelView, *, max_hold_ms: float = 1500) -> lis
     return steps
 
 
+def has_mouse_step(steps: list[P.Step]) -> bool:
+    return any(s.tool in ("click", "drag", "mouse_down") for s in steps)
+
+
 def parse_advice(obj: dict) -> CoachAdvice:
     def g(k: str) -> str:
         v = obj.get(k, "")
@@ -145,7 +208,12 @@ def parse_advice(obj: dict) -> CoachAdvice:
             v = json.dumps(v, ensure_ascii=False)
         return str(v)[:400]
 
+    raw_mode = g("mode").strip().lower()
+    mode = "turns" if raw_mode.startswith("turn") else "live"
+    score = g("score").strip()[:32]
+    if score in ("?", "unknown", "none", "n/a"):
+        score = ""
     return CoachAdvice(
         genre=g("genre"), goal=g("goal"), controls=g("controls"), progress=g("progress") or "unknown",
-        strategy=g("strategy"), avoid=g("avoid"), lesson=g("lesson"),
+        strategy=g("strategy"), avoid=g("avoid"), lesson=g("lesson"), score=score, mode=mode,
     )

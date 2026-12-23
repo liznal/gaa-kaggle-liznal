@@ -47,14 +47,28 @@ class Agent:
         self._need_startup = False
         self._scale = (1.0, 1.0)
         self._cur_gray: np.ndarray | None = None
+        self._prev_snap: FrameSnapshot | None = None
+        self._last_big_change_ts: float = 0.0
         self._prog_start_gray: np.ndarray | None = None
         self._last_prog_sig: str = ""
         self._noop_repeat_count: int = 0
+        # Turn Mode state (active only when Coach explicitly sends a mouse-gated turn move)
+        self._turn_hold: bool = False
+        self._turn_awaiting_settle: bool = False
+        self._turn_poked: bool = False
+        self._turn_started_ts: float = 0.0
+        self._turn_settle_after: float = 0.0
+        self._turn_settle_deadline: float = 0.0
+        self._turn_moves: int = 0
+        self._turn_idle_motion_max: float = 0.0
+        self._turn_live_hits: int = 0
         self.step_latency_ms: deque[float] = deque(maxlen=2000)
 
         get_mem = lambda: self.memory  # noqa: E731
         self.actor = FastActor(self.vlm, cfg.actor, cfg.perception, cfg.control, get_mem, self.supervisor, self.tracer)
-        self.coach = ThinkingCoach(self.vlm, cfg.coach, cfg.perception, get_mem, self.cross, self.supervisor, self.tracer)
+        self.coach = ThinkingCoach(
+            self.vlm, cfg.coach, cfg.perception, get_mem, self.cross, self.supervisor, self.tracer, cfg.control
+        )
         self.actor.start()
         self.coach.start()
 
@@ -77,13 +91,27 @@ class Agent:
         self.tracer.close()
 
     # ------------------------------------------------------------- internals
+    def _reset_turn_mode(self) -> None:
+        self._turn_hold = False
+        self._turn_awaiting_settle = False
+        self._turn_poked = False
+        self._turn_started_ts = 0.0
+        self._turn_settle_after = 0.0
+        self._turn_settle_deadline = 0.0
+        self._turn_idle_motion_max = 0.0
+        self._turn_live_hits = 0
+
     def _start_game(self, v: protocol.ObsView, now: float) -> None:
         self.episode += 1
         self._restarts = 0
         self._cur_gray = None
+        self._prev_snap = None
+        self._last_big_change_ts = now
         self._prog_start_gray = None
         self._last_prog_sig = ""
         self._noop_repeat_count = 0
+        self._turn_moves = 0
+        self._reset_turn_mode()
         self.crop.reset()
         self.commit.reset()
         self.emitter.reset()
@@ -116,6 +144,7 @@ class Agent:
         elif v.restarted and self._restarts < 2:
             # Harness reloaded/relaunched the page from its start; re-run startup opener.
             self._restarts += 1
+            self._reset_turn_mode()
             self.commit.reset()
             self.emitter.reset()
             self._need_startup = True
@@ -132,6 +161,7 @@ class Agent:
 
         crop = None
         vp = v.viewport
+        frame_delta = 0.0
         if v.image is not None:
             frame = to_pil(v.image)
             crop = self.crop.update_pil(frame, now)
@@ -139,16 +169,42 @@ class Agent:
                 vp = (frame.width, frame.height)
             self._scale = (vp[0] / frame.width, vp[1] / frame.height)
             g = small_gray(frame)
+            if self._cur_gray is not None:
+                frame_delta = motion(self._cur_gray, g)
+                if frame_delta > 15.0 and self._prev_snap is not None and (now - self._last_big_change_ts) > 2.0:
+                    self._last_big_change_ts = now
+                    self.coach.record_big_change(v.elapsed_s or 0.0, self._prev_snap)
+                    self.coach.poke()
+                    self.tracer.log("big_scene_change", ep=self.episode, delta=round(frame_delta, 1))
             self._cur_gray = g
             self.supervisor.on_frame(g, now)
             if not self.commit.running(now):
                 self._annotate_prev_effect()
             snap = FrameSnapshot(self.episode, now, frame, crop, self._scale)
-            self.actor.submit(snap)
+            self._prev_snap = snap
+            if not self._turn_hold:
+                self.actor.submit(snap)
             self.coach.submit(snap)
         if crop is None:
             vp = vp or (1280, 720)
             crop = full_box(int(vp[0] / self._scale[0]), int(vp[1] / self._scale[1]))
+
+        # Handle Turn Mode updates from Coach
+        for enter_turns, tprog in self.coach.drain_turns(self.episode):
+            if enter_turns and tprog is not None:
+                self._turn_hold = True
+                self._turn_awaiting_settle = True
+                self._turn_poked = False
+                self._turn_started_ts = now
+                self._turn_idle_motion_max = 0.0
+                self._turn_live_hits = 0
+                self._turn_moves += 1
+                self.commit.offer(tprog)
+                self.tracer.log("turn_mode_act", ep=self.episode, moves=self._turn_moves, steps=tprog.summary(200))
+            else:
+                if self._turn_hold:
+                    self.tracer.log("turn_mode_exit", ep=self.episode, reason="coach_live")
+                self._reset_turn_mode()
 
         if self._need_startup:
             self._need_startup = False
@@ -156,27 +212,57 @@ class Agent:
             if sp is not None:
                 self.commit.offer(sp)
 
-        for prog in self.actor.drain(self.episode):
-            sig = prog.summary(120)
-            if self._noop_repeat_count >= 3 and sig == self._last_prog_sig:
-                # Break identical no-op loops instead of repeating the same dead click/key endlessly
-                self.tracer.log("noop_repeat_blocked", ep=self.episode, sig=sig, count=self._noop_repeat_count)
-                self.commit.offer(self.fallback.explore(crop, self._scale, self.episode, urgent=True))
-                self.coach.poke()
-                self._noop_repeat_count = 0
-                continue
-            self.commit.offer(prog)
+        if self._turn_hold:
+            # Discard any stale actor programs queued before entering Turn Mode
+            self.actor.drain(self.episode)
+            if not self.commit.running(now) and not self.commit.has_pending:
+                if self._turn_awaiting_settle:
+                    self._turn_awaiting_settle = False
+                    self._turn_settle_after = now + self.cfg.coach.turn_settle_s
+                    self._turn_settle_deadline = now + self.cfg.coach.turn_settle_max_s
+                else:
+                    if now >= self._turn_settle_after + 1.5 and frame_delta >= self.cfg.coach.turn_live_eps:
+                        self._turn_idle_motion_max = max(self._turn_idle_motion_max, frame_delta)
+                        self._turn_live_hits += 1
+                    if not self._turn_poked and (
+                        now >= self._turn_settle_deadline
+                        or (now >= self._turn_settle_after and frame_delta < 0.8)
+                    ):
+                        self._turn_poked = True
+                        self._turn_started_ts = now
+                        note = f"MODE turns: only your act ran ({self._turn_moves} move(s) so far); screen settled."
+                        if self._turn_idle_motion_max >= self.cfg.coach.turn_live_eps:
+                            note += f" WARNING: screen moved on its own while idle (Δ={self._turn_idle_motion_max:.1f}) -> switch to mode='live' if real-time."
+                        self.coach.set_turn_note(note)
+                        self.coach.poke()
+                    if self._turn_live_hits >= 3 or (
+                        self._turn_poked and (now - self._turn_started_ts) > self.cfg.coach.turn_timeout_s
+                    ):
+                        reason = "live_motion" if self._turn_live_hits >= 3 else "timeout"
+                        self.tracer.log("turn_mode_exit", ep=self.episode, reason=reason, delta=round(self._turn_idle_motion_max, 1))
+                        self._reset_turn_mode()
+        else:
+            for prog in self.actor.drain(self.episode):
+                sig = prog.summary(120)
+                if self._noop_repeat_count >= 3 and sig == self._last_prog_sig:
+                    # Break identical no-op loops instead of repeating the same dead click/key endlessly
+                    self.tracer.log("noop_repeat_blocked", ep=self.episode, sig=sig, count=self._noop_repeat_count)
+                    self.commit.offer(self.fallback.explore(crop, self._scale, self.episode, urgent=True))
+                    self.coach.poke()
+                    self._noop_repeat_count = 0
+                    continue
+                self.commit.offer(prog)
 
-        if self.supervisor.stalled(now) and not self.commit.has_pending:
-            self.commit.offer(self.fallback.explore(crop, self._scale, self.episode, urgent=True))
-            self.supervisor.mark_nudged(now)
-            self.coach.poke()
-        elif (
-            not self.commit.running(now)
-            and not self.commit.has_pending
-            and self.supervisor.need_fallback(now)
-        ):
-            self.commit.offer(self.fallback.explore(crop, self._scale, self.episode))
+            if self.supervisor.stalled(now) and not self.commit.has_pending:
+                self.commit.offer(self.fallback.explore(crop, self._scale, self.episode, urgent=True))
+                self.supervisor.mark_nudged(now)
+                self.coach.poke()
+            elif (
+                not self.commit.running(now)
+                and not self.commit.has_pending
+                and self.supervisor.need_fallback(now)
+            ):
+                self.commit.offer(self.fallback.explore(crop, self._scale, self.episode))
 
         started = self.commit.tick(now)
         if started is not None:

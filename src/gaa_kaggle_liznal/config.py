@@ -32,8 +32,8 @@ class VLMConfig:
 class ActorConfig:
     max_tokens: int = 224
     temperature: float = 0.0  # greedy maximizes MTP speculative decoding acceptance
-    image_max_side: int = 640
-    jpeg_quality: int = 80
+    image_max_side: int = 960
+    jpeg_quality: int = 82
     min_interval_s: float = 0.0  # throttle between actor calls (0 = back-to-back)
     max_staleness_s: float = 1.5  # drop programs planned on frames older than this
 
@@ -43,13 +43,20 @@ class CoachConfig:
     enabled: bool = True
     first_delay_s: float = 1.0
     period_s: float = 10.0
-    max_tokens: int = 320
+    retry_delay_s: float = 1.0  # fast retry when a reply is dropped as stale or fails to parse
+    max_tokens: int = 400
     temperature: float = 0.0  # greedy for deterministic MTP speedup
-    image_max_side: int = 768
+    image_max_side: int = 1024
     jpeg_quality: int = 85
     n_keyframes: int = 3
     keyframe_every_s: float = 1.5
-    max_history_turns: int = 2
+    max_history_turns: int = 8
+    diff_image_enabled: bool = True
+    turn_mode_enabled: bool = True
+    turn_settle_s: float = 0.8
+    turn_settle_max_s: float = 3.0
+    turn_live_eps: float = 2.0  # mean grey diff (0-255) while idle indicating a live game
+    turn_timeout_s: float = 18.0  # safety fallback back to live actor if coach takes too long
 
 
 @dataclass

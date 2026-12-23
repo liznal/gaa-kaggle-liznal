@@ -76,3 +76,26 @@ def test_grid_labels_and_model_view_mapping():
     drawn, g = draw_grid(Image.new("RGB", (320, 240)), long_side_cells=8)
     assert drawn.size == (320, 240) and drawn.mode == "RGB"
     assert g.label_at(1, 1) == "A1"
+
+
+def test_upscale_small_and_make_diff_image():
+    from gaa_kaggle_liznal.perception.image import make_diff_image, upscale_small
+
+    tiny = Image.new("RGB", (160, 120), (10, 20, 30))
+    up = upscale_small(tiny, min_long_side=448, max_factor=3)
+    assert up.size == (480, 360)
+
+    large = Image.new("RGB", (800, 600), (10, 20, 30))
+    assert upscale_small(large, min_long_side=448).size == (800, 600)
+
+    a = Image.new("RGB", (100, 100), (50, 50, 50))
+    assert make_diff_image(a, a) is None  # identical -> None
+
+    arr = np.full((100, 100, 3), 50, dtype=np.uint8)
+    arr[20:40, 20:40] = (240, 30, 30)
+    b = Image.fromarray(arr, "RGB")
+    diff = make_diff_image(a, b)
+    assert diff is not None and diff.size == (100, 100)
+    darr = np.asarray(diff)
+    assert tuple(darr[25, 25]) == (240, 30, 30)  # changed pixel preserved in full RGB
+    assert darr[0, 0, 0] < 30  # unchanged pixel dimmed to dark grey

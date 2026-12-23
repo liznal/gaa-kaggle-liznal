@@ -12,7 +12,7 @@ from PIL import Image
 
 from .crop import Box, full_box
 from .grid import Grid, draw_axis_grid, draw_grid, grid_shape
-from .image import resize_max_side
+from .image import resize_max_side, upscale_small
 
 
 @dataclass
@@ -51,6 +51,7 @@ def build_model_view(
 ) -> ModelView:
     crop = crop or full_box(*frame.size)
     img = frame if crop == full_box(*frame.size) else frame.crop(crop.as_tuple())
+    img = upscale_small(img)
     img = resize_max_side(img, max_side)
     grid = None
     if grid_cells:

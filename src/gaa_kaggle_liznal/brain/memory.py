@@ -16,11 +16,14 @@ class CoachAdvice:
     strategy: str = ""
     avoid: str = ""
     lesson: str = ""
+    score: str = ""
+    mode: str = "live"
 
     def as_prompt(self) -> str:
         parts = [
-            ("Genre", self.genre), ("Goal", self.goal), ("Controls learned", self.controls),
-            ("Progress", self.progress), ("Strategy", self.strategy), ("Avoid", self.avoid),
+            ("Genre", self.genre), ("Goal", self.goal), ("Score", self.score),
+            ("Controls learned", self.controls), ("Progress", self.progress),
+            ("Strategy", self.strategy), ("Avoid", self.avoid),
         ]
         return "\n".join(f"{k}: {v}" for k, v in parts if v and v != "unknown")
 
@@ -38,6 +41,7 @@ class GameSnapshot:
     remaining_s: float | None
     cross_lessons: str
     coach_history: tuple[tuple[str, str], ...] = field(default=())
+    score_history: tuple[tuple[float, str], ...] = field(default=())
 
 
 class GameMemory:
@@ -49,15 +53,20 @@ class GameMemory:
         self.cross_lessons = cross_lessons
         self._lock = threading.Lock()
         self._advice: CoachAdvice | None = None
-        self._recent: deque[str] = deque(maxlen=4)
+        self._recent: deque[str] = deque(maxlen=6)
         self._feedback = ""
         self._elapsed: float | None = None
         self._remaining: float | None = None
         self._coach_history: deque[tuple[str, str]] = deque(maxlen=12)
+        self._score_history: deque[tuple[float, str]] = deque(maxlen=12)
 
     def set_advice(self, adv: CoachAdvice) -> None:
         with self._lock:
             self._advice = adv
+            if adv.score:
+                t = self._elapsed if self._elapsed is not None else 0.0
+                if not self._score_history or self._score_history[-1][1] != adv.score:
+                    self._score_history.append((t, adv.score))
 
     def add_program(self, summary: str) -> None:
         with self._lock:
@@ -96,6 +105,7 @@ class GameMemory:
                 remaining_s=self._remaining,
                 cross_lessons=self.cross_lessons,
                 coach_history=tuple(self._coach_history),
+                score_history=tuple(self._score_history),
             )
 
 
