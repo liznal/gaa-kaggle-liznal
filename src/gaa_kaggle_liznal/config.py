@@ -18,9 +18,11 @@ class VLMConfig:
     base_url: str = "http://127.0.0.1:8000/v1"
     model: str = "policy"  # --served-model-name of the local vLLM/SGLang server
     api_key: str = "EMPTY"
-    timeout_s: float = 10.0
-    coach_timeout_s: float = 25.0
-    # Merged into every request body (e.g. disable Qwen3 "thinking" for latency).
+    timeout_s: float = 12.0
+    coach_timeout_s: float = 40.0
+    coach_thinking: bool = False
+    coach_think_tokens: int = 1800
+    # Merged into every request body (per-tag enable_thinking overrides chat_template_kwargs).
     extra_body: dict = field(
         default_factory=lambda: {"chat_template_kwargs": {"enable_thinking": False}}
     )
@@ -28,10 +30,10 @@ class VLMConfig:
 
 @dataclass
 class ActorConfig:
-    max_tokens: int = 160
-    temperature: float = 0.2
+    max_tokens: int = 224
+    temperature: float = 0.0  # greedy maximizes MTP speculative decoding acceptance
     image_max_side: int = 640
-    jpeg_quality: int = 75
+    jpeg_quality: int = 80
     min_interval_s: float = 0.0  # throttle between actor calls (0 = back-to-back)
     max_staleness_s: float = 1.5  # drop programs planned on frames older than this
 
@@ -40,11 +42,11 @@ class ActorConfig:
 class CoachConfig:
     enabled: bool = True
     first_delay_s: float = 1.0
-    period_s: float = 6.0
+    period_s: float = 10.0
     max_tokens: int = 320
-    temperature: float = 0.2
+    temperature: float = 0.0  # greedy for deterministic MTP speedup
     image_max_side: int = 768
-    jpeg_quality: int = 80
+    jpeg_quality: int = 85
     n_keyframes: int = 3
     keyframe_every_s: float = 1.5
     max_history_turns: int = 2
@@ -92,6 +94,9 @@ class AgentConfig:
         cfg.mock_vlm = _env_bool("GAA_MOCK_VLM", cfg.mock_vlm)
         cfg.vlm.base_url = os.environ.get("GAA_VLM_URL", cfg.vlm.base_url)
         cfg.vlm.model = os.environ.get("GAA_VLM_MODEL", cfg.vlm.model)
+        cfg.vlm.coach_thinking = _env_bool("GAA_COACH_THINK", cfg.vlm.coach_thinking)
+        if "GAA_COACH_THINK_TOKENS" in os.environ:
+            cfg.vlm.coach_think_tokens = int(os.environ["GAA_COACH_THINK_TOKENS"])
         if "GAA_VLM_TIMEOUT_S" in os.environ:
             cfg.vlm.timeout_s = float(os.environ["GAA_VLM_TIMEOUT_S"])
         if "GAA_ACTOR_MAX_TOKENS" in os.environ:

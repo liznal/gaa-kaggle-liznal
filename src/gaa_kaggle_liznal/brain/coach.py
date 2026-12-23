@@ -106,11 +106,11 @@ class ThinkingCoach:
                 next_due = now  # explicit poke -> analyse immediately
             if time.monotonic() < next_due:
                 continue
-            next_due = time.monotonic() + self.cfg.period_s
             try:
                 self._analyse()
             except Exception:  # noqa: BLE001
                 log.exception("coach analysis failed")
+            next_due = time.monotonic() + self.cfg.period_s
 
     def _analyse(self) -> None:
         with self._lock:

@@ -40,7 +40,7 @@ COACH_SYSTEM = """You are the strategy coach of a real-time game-playing agent. 
 
 Judge ONLY from the LATEST frame: identify whether the screen is a title/menu, active gameplay, or game-over. If gameplay is already active, NEVER tell the hands to click Play/Start! Give concrete, immediately actionable guidance—including exact 0-1000 (x, y) coordinates when clicking/aiming is needed.
 
-Reply with ONLY one JSON object:
+Think concisely (under 250 words) before answering, then reply with ONLY one compact JSON object:
 {"genre": "...", "goal": "how points/progress are earned", "controls": "key/mouse -> verified effect", "progress": "improving|stuck|dying|unknown", "strategy": "1-3 concrete imperative sentences for the hands (include exact 0-1000 x,y for buttons/targets)", "avoid": "specific failed actions/coords to stop repeating", "lesson": ""}"""
 
 

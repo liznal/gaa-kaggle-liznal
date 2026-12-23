@@ -51,13 +51,19 @@ class OpenAICompatClient:
     def chat(
         self, messages: list[dict], *, max_tokens: int, temperature: float, tag: str = ""
     ) -> VLMReply:
+        think = self.cfg.coach_thinking and tag == "coach"
+        eff_max_tokens = int(max_tokens) + (int(self.cfg.coach_think_tokens) if think else 0)
         body = {
+            **self.cfg.extra_body,
             "model": self.cfg.model,
             "messages": messages,
-            "max_tokens": max_tokens,
+            "max_tokens": eff_max_tokens,
             "temperature": temperature,
-            **self.cfg.extra_body,
+            "chat_template_kwargs": {"enable_thinking": think},
         }
+        if temperature <= 0.0:
+            body["top_p"] = 1.0
+            body["top_k"] = 1
         if tag == "actor":
             body["stop"] = ["\n\n", "\nNote", "\nExplanation"]
         req = urllib.request.Request(
@@ -71,7 +77,8 @@ class OpenAICompatClient:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = json.load(r)
             msg = data["choices"][0]["message"]
-            text = msg.get("content") or msg.get("reasoning_content") or ""
+            # With thinking on, only the final content counts (a reply cut off inside reasoning gives no JSON).
+            text = (msg.get("content") or ("" if think else msg.get("reasoning_content")) or "")
             usage = data.get("usage") or {}
             pt_details = usage.get("prompt_tokens_details") or {}
             cached = int(pt_details.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0)

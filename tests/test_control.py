@@ -80,8 +80,9 @@ def test_emitter_sequence_and_degraded_replay():
 
 
 def test_fallback_and_supervisor():
-    keys = extract_keys("Use WASD or Arrow keys to move. Press Z to jump. Space to shoot.")
+    keys = extract_keys("Use WASD or Arrow keys to move. Press Z to jump. Space to shoot. Press R to restart, M to mute.")
     assert {"w", "a", "s", "d", "ArrowLeft", "Space", "z"}.issubset(set(keys))
+    assert "r" not in keys and "m" not in keys
     assert mentions_mouse("Click enemies to fire")
 
     fb = FallbackPolicy(seed=42)

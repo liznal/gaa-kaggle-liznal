@@ -21,17 +21,22 @@ _KEY_PATTERNS: list[tuple[str, list[str]]] = [
 _MOUSE_RE = re.compile(r"mouse|click|tap|drag|touch|aim|cursor", re.I)
 
 
+_DANGEROUS_KEY_CTX = re.compile(r"\b(?:restart|reset|quit|exit|mute|unmute|pause|menu|reload|retry)\b", re.I)
+
+
 def extract_keys(text: str) -> list[str]:
     t = text.lower()
     keys: list[str] = []
     for pat, ks in _KEY_PATTERNS:
         if re.search(pat, t):
             keys += ks
-    # single letter/digit keys: "press Z", "key x", "Z to shoot"
-    for m in re.finditer(r"(?:press|key|hit)\s+['\"]?([a-z0-9])['\"]?\b", t):
-        keys.append(m.group(1))
-    for m in re.finditer(r"\b([a-z0-9])\s*(?:=|:|to\s)", t):
-        keys.append(m.group(1))
+    # single letter/digit keys: "press Z", "key x", "Z to shoot" (skip restart/quit/pause/mute keys)
+    for pat in (r"(?:press|key|hit)\s+['\"]?([a-z0-9])['\"]?\b", r"\b([a-z0-9])\s*(?:=|:|to\s)"):
+        for m in re.finditer(pat, t):
+            ctx = t[max(0, m.start() - 24) : min(len(t), m.end() + 24)]
+            if _DANGEROUS_KEY_CTX.search(ctx):
+                continue
+            keys.append(m.group(1))
     return list(dict.fromkeys(keys))
 
 
