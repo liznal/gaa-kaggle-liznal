@@ -105,3 +105,28 @@ def test_fallback_and_supervisor():
     sup.on_actor_reply(0.4, ok=True)
     sup.on_actor_reply(0.6, ok=True)
     assert 0.4 < sup.telemetry()["actor_latency_ema"] < 0.6
+
+
+def test_trailing_hold_and_break_commit():
+    p = P.Program(P.hold(["ArrowRight"], 600, button="left", pos=(100, 100))).finalized()
+    ext = p.with_trailing_hold(extra_ms=900, max_s=4.0)
+    assert abs(ext.commit_duration_s - 0.6) < 1e-6
+    assert abs(ext.duration_s - 1.5) < 1e-6
+
+    cw = CommitWindow(commit_window_s=1.2, min_commit_s=0.25, max_staleness_s=2.0)
+    cw.offer(ext)
+    assert cw.tick(now=0.0) is not None
+
+    # Before commit_duration_s (0.6s), normal plan waits
+    nxt = P.Program(P.hold(["ArrowLeft"], 600), frame_ts=0.3, created_at=0.4)
+    cw.offer(nxt)
+    assert cw.tick(now=0.4) is None
+    # At 0.65s (> commit_duration_s=0.6s, < wire duration_s=1.5s), seamlessly preempts trailing hold!
+    started = cw.tick(now=0.65)
+    assert started is not None and cw.stats["preempted"] == 1
+
+    # break_commit() allows immediate preemption on scene transitions
+    cw.break_commit()
+    nxt2 = P.Program([P.press("Space")], frame_ts=0.7, created_at=0.75)
+    cw.offer(nxt2)
+    assert cw.tick(now=0.75) is not None

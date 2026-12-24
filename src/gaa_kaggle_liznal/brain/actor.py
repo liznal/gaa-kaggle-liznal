@@ -148,12 +148,16 @@ class FastActor:
             return
         with self._stats_lock:
             self._stats["parse_ok"] += 1
-        prog = Program(
-            steps,
-            source="actor",
-            frame_ts=snap.ts,
-            episode=snap.episode,
-            urgent=bool(obj.get("urgent", False)),
-            note=str(obj.get("why", ""))[:80],
-        ).finalized(self.ccfg.max_program_steps, self.ccfg.max_program_s)
+        prog = (
+            Program(
+                steps,
+                source="actor",
+                frame_ts=snap.ts,
+                episode=snap.episode,
+                urgent=bool(obj.get("urgent", False)),
+                note=str(obj.get("why", ""))[:80],
+            )
+            .finalized(self.ccfg.max_program_steps, self.ccfg.max_program_s)
+            .with_trailing_hold(self.ccfg.trailing_hold_ms, self.ccfg.max_program_s)
+        )
         self._out.put(prog)

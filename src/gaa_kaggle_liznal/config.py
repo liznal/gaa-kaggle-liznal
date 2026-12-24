@@ -21,7 +21,7 @@ class VLMConfig:
     timeout_s: float = 12.0
     coach_timeout_s: float = 40.0
     coach_thinking: bool = False
-    coach_think_tokens: int = 1800
+    coach_think_tokens: int = 1400
     # Merged into every request body (per-tag enable_thinking overrides chat_template_kwargs).
     extra_body: dict = field(
         default_factory=lambda: {"chat_template_kwargs": {"enable_thinking": False}}
@@ -32,7 +32,7 @@ class VLMConfig:
 class ActorConfig:
     max_tokens: int = 224
     temperature: float = 0.0  # greedy maximizes MTP speculative decoding acceptance
-    image_max_side: int = 960
+    image_max_side: int = 832
     jpeg_quality: int = 82
     min_interval_s: float = 0.0  # throttle between actor calls (0 = back-to-back)
     max_staleness_s: float = 1.5  # drop programs planned on frames older than this
@@ -46,11 +46,11 @@ class CoachConfig:
     retry_delay_s: float = 1.0  # fast retry when a reply is dropped as stale or fails to parse
     max_tokens: int = 400
     temperature: float = 0.0  # greedy for deterministic MTP speedup
-    image_max_side: int = 1024
+    image_max_side: int = 896
     jpeg_quality: int = 85
-    n_keyframes: int = 3
+    n_keyframes: int = 2
     keyframe_every_s: float = 1.5
-    max_history_turns: int = 8
+    max_history_turns: int = 12
     diff_image_enabled: bool = True
     turn_mode_enabled: bool = True
     turn_settle_s: float = 0.8
@@ -74,11 +74,12 @@ class PerceptionConfig:
 
 @dataclass
 class ControlConfig:
-    commit_window_s: float = 1.5  # a running program is protected for up to this long
-    min_commit_s: float = 0.3  # urgent programs may preempt after this
+    commit_window_s: float = 1.2  # a running program is protected for up to this long
+    min_commit_s: float = 0.25  # urgent programs may preempt after this
+    trailing_hold_ms: int = 900  # keep final hold active past commit_s so inputs never drop between replies
     max_program_steps: int = 200  # harness limit for `sequence`
-    max_program_s: float = 3.0
-    fallback_after_s: float = 2.0  # no actor program for this long -> fallback explore
+    max_program_s: float = 4.0
+    fallback_after_s: float = 2.2  # no actor program for this long -> fallback explore
     stall_motion_eps: float = 0.6  # mean abs grey diff (0-255) counted as "motion"
     stall_s: float = 8.0  # static screen for this long -> urgent nudge
     use_sequence: bool = True

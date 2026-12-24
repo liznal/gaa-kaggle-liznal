@@ -88,8 +88,11 @@ class GameMemory:
     def add_coach_turn(self, user_text: str, reply: str, max_turns: int) -> None:
         with self._lock:
             self._coach_history.append((user_text, reply))
-            while len(self._coach_history) > max_turns:
-                self._coach_history.popleft()
+            if len(self._coach_history) > max_turns:
+                keep = max(2, min(4, max_turns // 2))
+                kept = list(self._coach_history)[-keep:]
+                self._coach_history.clear()
+                self._coach_history.extend(kept)
 
     def snapshot(self) -> GameSnapshot:
         with self._lock:

@@ -28,7 +28,12 @@ class CommitWindow:
         self.current: Program | None = None
         self.started_at = 0.0
         self.pending: Program | None = None
+        self._lock_broken = False
         self.stats = {"started": 0, "preempted": 0, "superseded": 0, "stale": 0}
+
+    def break_commit(self) -> None:
+        """Allow the next fresh program to start immediately (e.g. after death/level transition)."""
+        self._lock_broken = True
 
     # -- queries ---------------------------------------------------------
     def running(self, now: float) -> bool:
@@ -55,9 +60,9 @@ class CommitWindow:
             self.pending = None
             self.stats["stale"] += 1
             return None
-        if not self.running(now):
+        if not self.running(now) or self._lock_broken:
             return self._start(p, now)
-        lock = min(self.commit_window_s, self.current.duration_s)  # type: ignore[union-attr]
+        lock = min(self.commit_window_s, self.current.commit_duration_s)  # type: ignore[union-attr]
         if p.urgent:
             lock = min(lock, self.min_commit_s)
         if now - self.started_at >= lock:
@@ -73,5 +78,6 @@ class CommitWindow:
                 p = replace(p, steps=releases + p.steps)
             self.stats["preempted"] += 1
         self.current, self.started_at, self.pending = p, now, None
+        self._lock_broken = False
         self.stats["started"] += 1
         return p

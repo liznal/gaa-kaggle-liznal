@@ -120,16 +120,43 @@ def hold(
 @dataclass
 class Program:
     steps: list[Step]
-    source: str = "actor"  # actor | fallback | supervisor
+    source: str = "actor"  # actor | fallback | supervisor | coach_turn
     created_at: float = field(default_factory=time.monotonic)
     frame_ts: float | None = None  # timestamp of the frame it was planned on
     episode: int = 0
     urgent: bool = False
     note: str = ""
+    commit_s: float | None = None  # protected duration (may be shorter than trailing-hold duration)
 
     @property
     def duration_s(self) -> float:
         return sum(s.duration_s for s in self.steps)
+
+    @property
+    def commit_duration_s(self) -> float:
+        return self.duration_s if self.commit_s is None else min(self.commit_s, self.duration_s)
+
+    def with_trailing_hold(self, extra_ms: int = 900, max_s: float = 4.0) -> "Program":
+        """If the program ends with a held key/button wait, extend that hold on the wire
+        while keeping commit_s at the original planned duration so the next reply preempts
+        seamlessly with zero input drop."""
+        if extra_ms <= 0 or not self.steps:
+            return self
+        i = len(self.steps) - 1
+        has_release = False
+        while i >= 0 and self.steps[i].tool in ("key_up", "mouse_up"):
+            has_release = True
+            i -= 1
+        if not has_release or i < 0 or self.steps[i].tool != "wait":
+            return self
+        orig_dur = self.duration_s
+        add_ms = min(int(extra_ms), max(0, int((max_s - orig_dur) * 1000)))
+        if add_ms < 50:
+            return self
+        new_steps = list(self.steps)
+        old_ms = int(new_steps[i].params.get("ms", 0))
+        new_steps[i] = wait(old_ms + add_ms)
+        return replace(self, steps=new_steps, commit_s=orig_dur)
 
     def finalized(self, max_steps: int = 200, max_s: float = 3.0) -> "Program":
         """Clip to harness limits and release every key/button that was pressed down."""

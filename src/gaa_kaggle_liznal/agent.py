@@ -51,6 +51,9 @@ class Agent:
         self._last_big_change_ts: float = 0.0
         self._prog_start_gray: np.ndarray | None = None
         self._last_prog_sig: str = ""
+        self._last_good_prog: Program | None = None
+        self._current_prog: Program | None = None
+        self._repeat_used: int = 0
         self._noop_repeat_count: int = 0
         # Turn Mode state (active only when Coach explicitly sends a mouse-gated turn move)
         self._turn_hold: bool = False
@@ -109,6 +112,9 @@ class Agent:
         self._last_big_change_ts = now
         self._prog_start_gray = None
         self._last_prog_sig = ""
+        self._last_good_prog = None
+        self._current_prog = None
+        self._repeat_used = 0
         self._noop_repeat_count = 0
         self._turn_moves = 0
         self._reset_turn_mode()
@@ -133,6 +139,9 @@ class Agent:
         self.memory.annotate_last_program(label)
         if moved:
             self._noop_repeat_count = 0
+            if self._current_prog is not None and self._current_prog.source == "actor":
+                self._last_good_prog = self._current_prog
+                self._repeat_used = 0
         elif self._last_prog_sig:
             self._noop_repeat_count += 1
         self._prog_start_gray = None
@@ -145,6 +154,7 @@ class Agent:
             # Harness reloaded/relaunched the page from its start; re-run startup opener.
             self._restarts += 1
             self._reset_turn_mode()
+            self._last_good_prog = None
             self.commit.reset()
             self.emitter.reset()
             self._need_startup = True
@@ -173,6 +183,8 @@ class Agent:
                 frame_delta = motion(self._cur_gray, g)
                 if frame_delta > 15.0 and self._prev_snap is not None and (now - self._last_big_change_ts) > 2.0:
                     self._last_big_change_ts = now
+                    self._last_good_prog = None
+                    self.commit.break_commit()
                     self.coach.record_big_change(v.elapsed_s or 0.0, self._prev_snap)
                     self.coach.poke()
                     self.tracer.log("big_scene_change", ep=self.episode, delta=round(frame_delta, 1))
@@ -262,7 +274,18 @@ class Agent:
                 and not self.commit.has_pending
                 and self.supervisor.need_fallback(now)
             ):
-                self.commit.offer(self.fallback.explore(crop, self._scale, self.episode))
+                if self._last_good_prog is not None and self._repeat_used < 2:
+                    self._repeat_used += 1
+                    rep = Program(
+                        list(self._last_good_prog.steps),
+                        source="repeat",
+                        episode=self.episode,
+                        note=f"repeat: {self._last_good_prog.note[:60]}",
+                        commit_s=self._last_good_prog.commit_s,
+                    )
+                    self.commit.offer(rep)
+                else:
+                    self.commit.offer(self.fallback.explore(crop, self._scale, self.episode))
 
         started = self.commit.tick(now)
         if started is not None:
@@ -271,6 +294,7 @@ class Agent:
 
     def _on_started(self, prog: Program, now: float) -> None:
         self._annotate_prev_effect()
+        self._current_prog = prog
         sig = prog.summary(120)
         if sig != self._last_prog_sig:
             self._last_prog_sig = sig
