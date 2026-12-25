@@ -36,21 +36,26 @@ Rules:
 - Always trust the CURRENT screenshot over COACH if COACH looks outdated (e.g. if gameplay is already active, do NOT click Play/Start again).
 - Set "urgent": true only for immediate danger that must interrupt the running program."""
 
-COACH_SYSTEM = """You are the strategy coach of a general game-playing agent playing an unseen browser game. A fast "hands" model executes your guidance; you see recent frames (oldest first; NOW has 0-1000 x/y edge rulers), an optional CHANGES diff image (changed pixels in colour on dark grey), and recent actions with their visual delta (Δ).
+COACH_SYSTEM = """You are the strategy coach of a general game-playing agent playing an unseen browser game. A fast "hands" model executes your guidance; you see recent frames (oldest first; NOW has 0-1000 x/y edge rulers), an optional CHANGES diff image (changed pixels in colour on dark grey), a PALETTE of exact foreground RGB colors at 0-1000 coords, and recent actions with their visual delta (Δ).
 
 Judge ONLY from the LATEST (NOW) frame whether it is a title/menu, active gameplay, or game-over. If gameplay is active, NEVER tell the hands to click Play/Start! Competition score is the BEST in-game progress reached across the episode, so after any game-over restart immediately and beat it.
 
 Universal tactics by genre:
 - Clicker/idle/tycoon: click main resource fast (click with n=6..10), buy every affordable upgrade/producer, check tabs/panels; NEVER click reset/restart/prestige.
 - Tower defense: place towers on valid spots beside path bends, upgrade strong towers, send next wave early when defended.
-- Merge/2048/sliding tiles: stay in "live" mode (speed wins); alternate two corner directions (e.g. Down/Left), use 3rd when stuck.
+- Merge/2048/sliding tiles: stay in "live" mode (speed wins); alternate two corner directions (e.g. Down/Left), use 3rd when stuck; a simple cycling controller works great.
 - Platformer/runner/shooter/racer: keep moving & firing/dodging; in top-down racers Left/Right usually ROTATES the car.
 - Grid/roguelike/turn-based: read HUD (health/battery/steps/floor/score) first, plan a route to stairs/pickups/goal, never bump walls.
 - Static mouse puzzles/board/card/solitaire/golf: use "mode":"turns" when nothing moves on its own and each mouse click/drag matters—provide your exact single move in "act" (with 0-1000 x,y) and ONLY "act" runs once until the screen settles. Use "mode":"live" for everything else (and whenever unsure).
 - Tutorials/dialogs: obey the exact on-screen prompt verbatim.
 
-Think concisely (under 250 words) before answering, then reply with ONLY one compact JSON object:
-{"genre": "...", "score": "current score/level/money shown or ?", "goal": "how points/progress are earned", "controls": "key/mouse -> verified effect", "progress": "improving|stuck|dying|unknown", "mode": "live|turns", "strategy": "1-3 concrete imperative sentences for the hands (include exact 0-1000 x,y for buttons/targets)", "act": [], "avoid": "specific failed actions/coords to stop repeating", "lesson": ""}"""
+Optional high-speed Python controller ("code" field, ONLY for active fast real-time games like dodgers/shooters/racers/paddle/runners/2048—NEVER on title/menu screens or turn-based/strategy games):
+- Set "code": "none" normally, "keep" to keep an active controller running, or provide a compact (<=20 lines) self-contained `def act(state): ...` (no imports; `math` is available).
+- `state` API (all coords 0-1000): `state.find((r,g,b), tol=42)` -> list of Blobs (`b.x, b.y, b.w, b.h, b.n, b.rgb`); `state.moving(tol=28)` -> moving Blobs; `state.nearest(blobs, x, y)`; `state.dist(a, b)`; `state.pixel(x, y)`; `state.mem` (dict); `state.t` (sec); `state.n` (tick).
+- `act(state)` must return a list of short ops (e.g. `[{"op":"hold","keys":["ArrowLeft"],"ms":200}]` or `[{"op":"hold","keys":["w"],"button":"left","x":t.x,"y":t.y,"ms":250}]` or `[{"op":"press","key":"ArrowDown"}]`). Use exact RGBs from PALETTE!
+
+Think concisely (under 200 words) before answering, then reply with ONLY one compact JSON object:
+{"genre": "...", "score": "current score/level/money shown or ?", "goal": "how points/progress are earned", "controls": "key/mouse -> verified effect", "progress": "improving|stuck|dying|unknown", "mode": "live|turns", "strategy": "1-3 concrete imperative sentences for the hands (include exact 0-1000 x,y for buttons/targets)", "act": [], "code": "none|keep|def act(state):...", "avoid": "specific failed actions/coords to stop repeating", "lesson": ""}"""
 
 
 def game_header(s: GameSnapshot) -> str:
@@ -96,7 +101,7 @@ def build_actor_messages(
     ]
 
 
-def build_coach_messages(
+def build_coach_user_turn(
     s: GameSnapshot,
     keyframes: list[Image.Image],
     quality: int,
@@ -105,16 +110,10 @@ def build_coach_messages(
     before_frame: tuple[float, Image.Image] | None = None,
     diff_image: Image.Image | None = None,
     turn_note: str = "",
-) -> tuple[list[dict], str]:
-    """Returns (messages, text-only summary of this turn for the history)."""
-    msgs: list[dict] = [
-        {"role": "system", "content": COACH_SYSTEM},
-        {"role": "user", "content": game_header(s)},
-        {"role": "assistant", "content": "Understood. Send frames."},
-    ]
-    for user_text, reply in s.coach_history:  # text-only history keeps prefix cache warm
-        msgs.append({"role": "user", "content": user_text})
-        msgs.append({"role": "assistant", "content": reply})
+    palette_text: str = "",
+    ctl_status: str = "",
+) -> tuple[dict, str]:
+    """Build a single user message (with images) and its compact text-only summary."""
     turn = [_clock(s) or "t=?"]
     if s.score_history:
         turn.append("Score history: " + ", ".join(f"{t:.0f}s:{sc}" for t, sc in s.score_history))
@@ -124,6 +123,10 @@ def build_coach_messages(
         turn.append(f"Harness feedback: {s.last_feedback}")
     if turn_note:
         turn.append(turn_note)
+    if ctl_status:
+        turn.append(ctl_status)
+    if palette_text:
+        turn.append(palette_text)
     if telemetry:
         turn.append(f"Telemetry: {telemetry}")
     turn_text = "\n".join(turn)
@@ -145,5 +148,34 @@ def build_coach_messages(
     content = [text_part(turn_text + "\n" + " ".join(img_notes))]
     content += [image_part(im, quality) for im in ordered_imgs]
     content.append(text_part("JSON:"))
-    msgs.append({"role": "user", "content": content})
+    return {"role": "user", "content": content}, turn_text
+
+
+def build_coach_messages(
+    s: GameSnapshot,
+    keyframes: list[Image.Image],
+    quality: int,
+    telemetry: str = "",
+    *,
+    before_frame: tuple[float, Image.Image] | None = None,
+    diff_image: Image.Image | None = None,
+    turn_note: str = "",
+    palette_text: str = "",
+    ctl_status: str = "",
+) -> tuple[list[dict], str]:
+    """Stateless builder (used by tests/fallback): returns (messages, text-only turn summary)."""
+    msgs: list[dict] = [
+        {"role": "system", "content": COACH_SYSTEM},
+        {"role": "user", "content": game_header(s)},
+        {"role": "assistant", "content": "Understood. Send frames."},
+    ]
+    for user_text, reply in s.coach_history:
+        msgs.append({"role": "user", "content": user_text})
+        msgs.append({"role": "assistant", "content": reply})
+    user_msg, turn_text = build_coach_user_turn(
+        s, keyframes, quality, telemetry,
+        before_frame=before_frame, diff_image=diff_image, turn_note=turn_note,
+        palette_text=palette_text, ctl_status=ctl_status,
+    )
+    msgs.append(user_msg)
     return msgs, turn_text

@@ -21,7 +21,7 @@ class VLMConfig:
     timeout_s: float = 12.0
     coach_timeout_s: float = 40.0
     coach_thinking: bool = False
-    coach_think_tokens: int = 1400
+    coach_think_tokens: int = 1800
     # Merged into every request body (per-tag enable_thinking overrides chat_template_kwargs).
     extra_body: dict = field(
         default_factory=lambda: {"chat_template_kwargs": {"enable_thinking": False}}
@@ -57,6 +57,10 @@ class CoachConfig:
     turn_settle_max_s: float = 3.0
     turn_live_eps: float = 2.0  # mean grey diff (0-255) while idle indicating a live game
     turn_timeout_s: float = 18.0  # safety fallback back to live actor if coach takes too long
+    micro_ctl_enabled: bool = True
+    micro_ctl_period_s: float = 7.0  # coach review cadence while a micro-controller is running
+    convo_max_exchanges: int = 5  # keep append-only multimodal turns for high KV/Mamba cache hit before trimming
+    convo_trim_tokens: int = 16000
 
 
 @dataclass

@@ -13,15 +13,18 @@ from . import protocol
 from .brain.actor import FastActor
 from .brain.coach import ThinkingCoach
 from .brain.memory import CrossGameMemory, GameMemory
+from .brain.parsing import parse_program
 from .brain.vlm import MockVLM, OpenAICompatClient, VLMClient
 from .config import AgentConfig
 from .control.commit import CommitWindow
 from .control.emitter import ActionEmitter
 from .control.fallback import FallbackPolicy
+from .control.micro_ctl import MicroController, ctl_view
 from .control.program import Program
 from .control.supervisor import Supervisor
 from .perception.crop import CropTracker, full_box
 from .perception.image import motion, small_gray, to_pil
+from .perception.view import ModelView
 from .runtime import FrameSnapshot, Tracer
 
 log = logging.getLogger("gaa.agent")
@@ -55,6 +58,10 @@ class Agent:
         self._current_prog: Program | None = None
         self._repeat_used: int = 0
         self._noop_repeat_count: int = 0
+        # Sandboxed high-speed Micro-Controller state
+        self._ctl: MicroController | None = None
+        self._ctl_prev_view: np.ndarray | None = None
+        self._ctl_ticks: int = 0
         # Turn Mode state (active only when Coach explicitly sends a mouse-gated turn move)
         self._turn_hold: bool = False
         self._turn_awaiting_settle: bool = False
@@ -104,6 +111,15 @@ class Agent:
         self._turn_idle_motion_max = 0.0
         self._turn_live_hits = 0
 
+    def _stop_ctl(self, reason: str, elapsed_s: float = 0.0) -> None:
+        if self._ctl is not None:
+            if self._ctl.active:
+                self._ctl.stop(reason)
+            self.coach.set_ctl_status(self._ctl.status(elapsed_s), active=False)
+            self.tracer.log("ctl_stopped", ep=self.episode, ticks=self._ctl.n, reason=reason)
+            self._ctl = None
+            self._ctl_prev_view = None
+
     def _start_game(self, v: protocol.ObsView, now: float) -> None:
         self.episode += 1
         self._restarts = 0
@@ -116,6 +132,8 @@ class Agent:
         self._current_prog = None
         self._repeat_used = 0
         self._noop_repeat_count = 0
+        self._ctl = None
+        self._ctl_prev_view = None
         self._turn_moves = 0
         self._reset_turn_mode()
         self.crop.reset()
@@ -154,6 +172,7 @@ class Agent:
             # Harness reloaded/relaunched the page from its start; re-run startup opener.
             self._restarts += 1
             self._reset_turn_mode()
+            self._stop_ctl("harness restart", v.elapsed_s or 0.0)
             self._last_good_prog = None
             self.commit.reset()
             self.emitter.reset()
@@ -172,6 +191,7 @@ class Agent:
         crop = None
         vp = v.viewport
         frame_delta = 0.0
+        frame = None
         if v.image is not None:
             frame = to_pil(v.image)
             crop = self.crop.update_pil(frame, now)
@@ -184,6 +204,7 @@ class Agent:
                 if frame_delta > 15.0 and self._prev_snap is not None and (now - self._last_big_change_ts) > 2.0:
                     self._last_big_change_ts = now
                     self._last_good_prog = None
+                    self._stop_ctl(f"scene change Δ={frame_delta:.1f}", v.elapsed_s or 0.0)
                     self.commit.break_commit()
                     self.coach.record_big_change(v.elapsed_s or 0.0, self._prev_snap)
                     self.coach.poke()
@@ -194,16 +215,28 @@ class Agent:
                 self._annotate_prev_effect()
             snap = FrameSnapshot(self.episode, now, frame, crop, self._scale)
             self._prev_snap = snap
-            if not self._turn_hold:
+            if not self._turn_hold and not (self._ctl is not None and self._ctl.active):
                 self.actor.submit(snap)
             self.coach.submit(snap)
         if crop is None:
             vp = vp or (1280, 720)
             crop = full_box(int(vp[0] / self._scale[0]), int(vp[1] / self._scale[1]))
 
+        # Handle Micro-Controller updates from Coach
+        for ctl_cmd, new_ctl in self.coach.drain_ctl(self.episode):
+            if ctl_cmd == "set" and new_ctl is not None:
+                self._reset_turn_mode()
+                self._ctl = new_ctl
+                self._ctl_prev_view = None
+                self.commit.break_commit()
+                self.coach.set_ctl_status(new_ctl.status(v.elapsed_s or 0.0), active=True)
+                self.tracer.log("ctl_activated", ep=self.episode)
+            elif ctl_cmd == "stop":
+                self._stop_ctl("coach requested stop", v.elapsed_s or 0.0)
+
         # Handle Turn Mode updates from Coach
         for enter_turns, tprog in self.coach.drain_turns(self.episode):
-            if enter_turns and tprog is not None:
+            if enter_turns and tprog is not None and not (self._ctl is not None and self._ctl.active):
                 self._turn_hold = True
                 self._turn_awaiting_settle = True
                 self._turn_poked = False
@@ -224,7 +257,31 @@ class Agent:
             if sp is not None:
                 self.commit.offer(sp)
 
-        if self._turn_hold:
+        if self._ctl is not None and self._ctl.active and frame is not None:
+            # High-speed sandboxed Micro-Controller path (5-20Hz reflexes)
+            self.actor.drain(self.episode)
+            if self._noop_repeat_count >= 6:
+                self._stop_ctl("screen frozen 6x", v.elapsed_s or 0.0)
+                self.coach.poke()
+            elif not self.commit.running(now) and not self.commit.has_pending:
+                cview = ctl_view(frame, crop if self.cfg.perception.crop_enabled else None)
+                norm, err = self._ctl.step(cview, self._ctl_prev_view, v.elapsed_s or 0.0)
+                self._ctl_prev_view = cview
+                if err:
+                    self._stop_ctl(err, v.elapsed_s or 0.0)
+                    self.coach.poke()
+                elif norm is not None:
+                    # Lightweight ModelView (zero image crop/resize cost; norm_to_viewport uses crop + scale)
+                    mv = ModelView(image=frame, crop=crop, grid=None, viewport_scale=self._scale)
+                    steps = parse_program(norm, mv, max_hold_ms=600)
+                    if steps:
+                        prog = Program(
+                            steps, source="ctl", frame_ts=now, episode=self.episode, urgent=True, note="micro_ctl"
+                        ).finalized(max_steps=64, max_s=0.8)
+                        self._ctl_ticks += 1
+                        self.commit.offer(prog)
+                        self.coach.set_ctl_status(self._ctl.status(v.elapsed_s or 0.0), active=True)
+        elif self._turn_hold:
             # Discard any stale actor programs queued before entering Turn Mode
             self.actor.drain(self.episode)
             if not self.commit.running(now) and not self.commit.has_pending:
@@ -318,4 +375,5 @@ class Agent:
             "supervisor": self.supervisor.telemetry(),
             "actor": self.actor.telemetry(),
             "coach": self.coach.telemetry(),
+            "ctl_ticks": self._ctl_ticks,
         }
